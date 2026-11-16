@@ -50,9 +50,11 @@ class TestLLMDistiller(unittest.TestCase):
         client = StubClient(raw)
         d = distill.LLMDistiller(client, keep_score_min=3)
         result = d.distill("任意长文本")
-        # keep_score < 3 的丢弃；keep_score 字段被剥掉
+        # keep_score < 3 的丢弃；keep_score 字段保留（落库时映射为 boost 基准）
         self.assertEqual([c["name"] for c in result], ["高重要性", "无keep_score字段"])
-        self.assertTrue(all("keep_score" not in c for c in result))
+        self.assertTrue(all("keep_score" in c for c in result))
+        self.assertEqual(result[0]["keep_score"], 5)
+        self.assertEqual(result[1]["keep_score"], 3)
 
     def test_distill_non_dict_dropped(self):
         raw = '[{"name": "有效"}, "字符串而非字典"]'

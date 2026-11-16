@@ -185,3 +185,63 @@ class TestIndex(MemTestCase):
             self.assertFalse(embedding.available())
         embedding.reset_cache()
 
+
+class TestImportanceClassification(MemTestCase):
+    """方向③：keep_score→boost 映射、检索回馈上调、新鲜度联动。"""
+
+    def idx(self):
+        return index.Index(self.paths, self.settings)
+
+    def _recency(self, boost, days=100):
+        from datetime import date, timedelta
+        as_of = date(2026, 1, 1) + timedelta(days=days)
+        return self.idx()._recency("2026-01-01", as_of, boost=boost)
+
+    def test_keep_score_maps_to_boost(self):
+        # keep_score 5 → boost 3.0，4 → 2.0，3 → 1.0
+        self.assertEqual(config.keep_score_to_boost(5), 3.0)
+        self.assertEqual(config.keep_score_to_boost(4), 2.0)
+        self.assertEqual(config.keep_score_to_boost(3), 1.0)
+        # 越界回退
+        self.assertEqual(config.keep_score_to_boost(0), 0.2)   # 夹到 1
+        self.assertEqual(config.keep_score_to_boost(99), 3.0)  # 夹到 5
+
+    def test_keep_score_recorded_as_boost(self):
+        # 带 keep_score 的候选落库后 boost 应为映射值
+        entry = self.make(name="keepscore-条目", keep_score=5)
+        path = self.paths.store / ("semantic--%s.md" % "keepscore-条目")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("boost: 3.0", text)
+
+    def test_explicit_boost_overrides_keep_score(self):
+        # 显式 boost 优先于 keep_score 映射
+        entry = self.make(name="显式boost", keep_score=5, boost="8")
+        path = self.paths.store / ("semantic--%s.md" % "显式boost")
+        self.assertIn("boost: 8", path.read_text(encoding="utf-8"))
+
+    def test_recency_links_to_boost(self):
+        # boost 高 → 半衰期长 → 衰减慢
+        r_low = self._recency(boost=0.2)
+        r_high = self._recency(boost=3.0)
+        self.assertGreater(r_high, r_low)
+
+    def test_recency_link_disabled(self):
+        # importance_link=0 时联动关闭，不同 boost 的新鲜度一致
+        self.settings["importance_link"] = 0.0
+        r_low = self._recency(boost=0.2)
+        r_high = self._recency(boost=3.0)
+        self.assertEqual(r_low, r_high)
+
+    def test_access_gain_boosts_frequent_entries(self):
+        # 访问回馈：命中次数越多 boost 上浮越多；count=0 不上调
+        idx = self.idx()
+        self.assertEqual(idx._boost_effective(1.0, 0), 1.0)
+        self.assertGreater(idx._boost_effective(1.0, 3), 1.0)
+        self.assertGreater(idx._boost_effective(1.0, 10), idx._boost_effective(1.0, 3))
+
+    def test_access_gain_disabled(self):
+        # access_gain=0 时回馈关闭
+        self.settings["access_gain"] = 0.0
+        idx = self.idx()
+        self.assertEqual(idx._boost_effective(1.0, 10), 1.0)
+

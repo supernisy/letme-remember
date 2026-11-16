@@ -1,0 +1,3 @@
+schema: spec-driven
+created: 2026-11-16
+goal: 方向③重要度分类法：keep_score(1~5)落库为 boost 基准 + 检索回馈上调 + 新鲜度联动

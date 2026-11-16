@@ -246,13 +246,41 @@ class Index:
             shutil.rmtree(self.paths.index)
         return self.sync(force=True)
 
-    def _recency(self, valid_from, as_of):
+    def _recency(self, valid_from, as_of, boost=None):
         base = float(self.settings.get("recency_decay_base", 0.5))
         half_life = float(self.settings.get("recency_half_life_days", 90.0))
         floor = float(self.settings.get("recency_floor", 0.1))
+        # 重要度↔新鲜度联动：boost 越高半衰期越长（衰减越慢）。importance_link=0 时关闭。
+        if boost is not None:
+            link = float(self.settings.get("importance_link", 0.5))
+            norm = float(self.settings.get("boost_norm", 1.0))
+            if link > 0:
+                half_life = half_life * (1.0 + link * (boost / norm - 1.0))
         start = _as_date(valid_from) or as_of
         age = max(0, (as_of - start).days)
         return max(floor, base ** (age / half_life)) if half_life > 0 else 1.0
+
+    def _access_counts(self, conn):
+        """读全部访问计数，返回 {id: count}。空表返回空字典（不额外查询）。"""
+        counts = {}
+        try:
+            for row in conn.execute("SELECT id, count FROM access"):
+                counts[row["id"]] = int(row["count"] or 0)
+        except Exception:
+            pass
+        return counts
+
+    def _boost_effective(self, base_boost, access_count):
+        """检索回馈：命中次数越多 boost 上浮越多，对数压缩（边际递减）。
+
+        boost_effective = base_boost × (1 + access_gain × log(1 + count))。
+        count=0 时 log(1)=0，不上调；access_gain=0 时关闭回馈。
+        """
+        gain = float(self.settings.get("access_gain", 0.2))
+        if gain <= 0 or access_count <= 0:
+            return base_boost
+        import math
+        return base_boost * (1.0 + gain * math.log(1.0 + access_count))
 
     def recall(self, query, as_of=None, type_filter=None, limit=None):
         """返回按 相关度 × 权重 × 新鲜度 排序的摘要列表。
@@ -290,6 +318,9 @@ class Index:
             if self._embedding_on() and relevance:
                 semantic = self._semantic_scores(query, list(relevance.keys()))
 
+            # 检索回馈：读历史访问计数，用于 boost 上浮（本次命中在排序后才记录）。
+            access_counts = self._access_counts(conn)
+
             results = []
             for rowid, rel in relevance.items():
                 row = conn.execute("SELECT * FROM memories WHERE rowid=?", (rowid,)).fetchone()
@@ -315,7 +346,10 @@ class Index:
                 penalty = 1.0
                 if row["superseded_by"]:
                     penalty = float(self.settings.get("supersede_penalty", 0.5))
-                score = fused * float(row["boost"]) * self._recency(row["valid_from"], as_of_date) * penalty
+                # boost 基准 + 访问回馈上调；再与新鲜度联动（boost 高衰减慢）。
+                base_boost = float(row["boost"])
+                boost = self._boost_effective(base_boost, access_counts.get(row["id"], 0))
+                score = fused * boost * self._recency(row["valid_from"], as_of_date, boost=boost) * penalty
                 results.append({
                     "id": row["id"], "abstract": row["abstract"], "type": row["type"],
                     "score": round(score, 6), "path": row["path"],

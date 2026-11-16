@@ -32,6 +32,16 @@ DEFAULT_SETTINGS = {
     # boost = 入库后排序乘数（0~10），检索时抬升条目排位（旧名 weight，见 docs/concept-glossary.md）
     "boost_min": 0.0,
     "boost_max": 10.0,
+    # keep_score（1~5，蒸馏时的入库前筛选阀）→ boost 基准的确定性映射。
+    # keep_score=1/2 是「边缘可弃」，低于 KEEP_SCORE_MIN(3) 会被截断不落库，
+    # 这里仍给映射以保留语义；默认单调递增、可覆盖。
+    "keep_score_map": {1: 0.2, 2: 0.5, 3: 1.0, 4: 2.0, 5: 3.0},
+    # 检索回馈上调系数：boost_effective = boost_base × (1 + access_gain × log(1+count))
+    "access_gain": 0.2,
+    # 重要度↔新鲜度联动强度（0=关闭联动，回到固定半衰期）
+    "importance_link": 0.5,
+    # 联动时的 boost 归一化基准（boost == boost_norm 时不拉伸半衰期）
+    "boost_norm": 1.0,
     "allowlist_extra": [],
     # v1.1 LLM 软判断 / 批量蒸馏（默认关闭、不联网，key 只从私有来源读取）
     "llm_enabled": False,
@@ -43,6 +53,25 @@ DEFAULT_SETTINGS = {
     "embedding_model": "paraphrase-multilingual-MiniLM-L12-v2",
     "semantic_mix": 0.5,  # 语义 vs 关键词的混合比例（旧名 semantic_weight；0.5=各占一半）
 }
+
+
+def keep_score_to_boost(keep_score, settings=None):
+    """把蒸馏时的 keep_score（1~5）映射为 boost 基准（0~10 内）。
+
+    确定性映射、单调递增、可覆盖：默认 {1:0.2, 2:0.5, 3:1.0, 4:2.0, 5:3.0}。
+    越界或非整数值回退到 3→1.0（中性基准）。settings 可为 None（用默认映射）。
+    """
+    settings = settings or {}
+    mapping = settings.get("keep_score_map") or DEFAULT_SETTINGS["keep_score_map"]
+    try:
+        score = int(keep_score)
+    except (TypeError, ValueError):
+        score = 3
+    if score < 1:
+        score = 1
+    if score > 5:
+        score = 5
+    return float(mapping.get(score, 1.0))
 
 
 def resolve_data_dir(explicit=None):

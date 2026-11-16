@@ -122,7 +122,7 @@ class LLMDistiller:
         return self._filter_by_keep_score(candidates)
 
     def _filter_by_keep_score(self, candidates: list[dict]) -> list[dict]:
-        """按 keep_score 截断：低于阈值的丢弃；keep_score 字段从落库候选里剥掉。"""
+        """按 keep_score 截断：低于阈值的丢弃；keep_score 保留（落库时映射为 boost 基准）。"""
         kept = []
         for c in candidates:
             if not isinstance(c, dict):
@@ -134,7 +134,7 @@ class LLMDistiller:
                 imp = self.KEEP_SCORE_MIN
             if imp < self.KEEP_SCORE_MIN:
                 continue
-            c.pop("keep_score", None)  # 内部字段，不落库
+            # 不再 pop：keep_score 由 store.build_candidate 映射为 boost 基准落库。
             kept.append(c)
         return kept
 

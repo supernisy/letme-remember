@@ -90,6 +90,21 @@ def _now():
     return datetime.now().astimezone().replace(microsecond=0)
 
 
+def _resolve_boost(raw):
+    """决定 boost 值：显式 boost 优先；否则 keep_score 映射为基准；否则 1.0。
+
+    方向③：keep_score（蒸馏入库前筛选阀）落库为 boost 基准，用户显式
+    指定 boost 时覆盖映射值。无 keep_score 也无 boost 时默认 1.0。
+    """
+    explicit = raw.get("boost")
+    if explicit is not None:
+        return str(explicit).strip()
+    keep_score = raw.get("keep_score")
+    if keep_score is not None:
+        return str(config.keep_score_to_boost(keep_score))
+    return "1.0"
+
+
 def build_candidate(raw):
     """把宿主提交的候选字典组装成 (meta, body)，不改变任何磁盘状态。"""
     now = _now()
@@ -130,7 +145,7 @@ def build_candidate(raw):
     meta["type"] = schema.canonical_type(raw_type) if schema.canonical_type(raw_type) else raw_type
     meta["created"] = str(raw.get("created") or now.isoformat()).strip()
     meta["updated"] = now.isoformat()
-    meta["boost"] = str(raw.get("boost") if raw.get("boost") is not None else "1.0").strip()
+    meta["boost"] = _resolve_boost(raw)
     meta["links"] = [str(item) for item in (raw.get("links") or [])]
     meta["invalid_at"] = str(raw.get("invalid_at") or "").strip()
     meta["superseded_by"] = str(raw.get("superseded_by") or "").strip()
