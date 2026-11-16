@@ -192,6 +192,12 @@ def _build_parser():
     restore_cmd.add_argument("backup_file", nargs="?", default="", help="备份密文文件路径（--from-cloud 时可省略）")
     restore_cmd.add_argument("--from-cloud", action="store_true", help="从云端远端拉取密文后恢复")
 
+    key_export_cmd = sub.add_parser("key-export", parents=[common], help="导出备份密钥供冗余存储（第二物理位置）")
+    key_export_cmd.add_argument("--paper", action="store_true", help="输出人眼可读分组格式（便于打印/手抄到纸面）")
+
+    key_verify_cmd = sub.add_parser("key-verify", parents=[common], help="校验抄写回来的密钥是否与本地一致")
+    key_verify_cmd.add_argument("candidate", help="待校验的密钥字符串（可从分组格式去连字符粘贴）")
+
     return root
 
 
@@ -664,6 +670,16 @@ def cmd_restore(args):
     )
 
 
+def cmd_key_export(args):
+    """导出备份密钥供冗余存储；不依赖数据目录（密钥独立于数据目录）。"""
+    return backup_module.export_key(paper=args.paper)
+
+
+def cmd_key_verify(args):
+    """校验抄写回来的密钥与本地 backup.key 是否一致（校验和比对）。"""
+    return backup_module.verify_key(args.candidate)
+
+
 def cmd_serve(args):
     """常驻召回服务：离线加载模型后阻塞监听，空闲超时自退。"""
     from . import serve
@@ -715,6 +731,8 @@ HANDLERS = {
     "backup": cmd_backup,
     "backup-sync": cmd_backup_sync,
     "restore": cmd_restore,
+    "key-export": cmd_key_export,
+    "key-verify": cmd_key_verify,
     "serve": cmd_serve,
     "serve-shutdown": cmd_serve_shutdown,
     "gui": cmd_gui,

@@ -223,3 +223,68 @@ class RestoreFromCloudTest(MemTestCase):
             restored = backup_module.restore(self.paths, self.settings, from_cloud=True)
         self.assertTrue(restored["restored"])
         pull_mock.assert_called_once()
+
+
+class KeyExportTest(MemTestCase):
+    """密钥冗余导出 / 校验（方向⑥）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.key_patch = mock.patch.object(backup_module, "KEY_FILE", self.tmp_path() / "backup.key")
+        self.key_patch.start()
+        self.addCleanup(self.key_patch.stop)
+
+    def tmp_path(self):
+        from pathlib import Path
+        return Path(self.tmp.name)
+
+    def test_export_without_key_fails_clearly(self):
+        """无密钥时 export 明确报错，不静默、不生成。"""
+        with self.assertRaises(ValidationError) as ctx:
+            backup_module.export_key()
+        self.assertIn("无备份密钥", str(ctx.exception))
+
+    def test_export_json_returns_key_and_checksum(self):
+        """json 导出返回 key + checksum + key_file。"""
+        key = backup_module._ensure_key()
+        result = backup_module.export_key(paper=False)
+        self.assertEqual(result["format"], "json")
+        self.assertEqual(result["key"], key)
+        self.assertEqual(result["checksum"], backup_module._key_checksum(key))
+        self.assertTrue(result["key_file"].endswith("backup.key"))
+
+    def test_export_paper_returns_grouped_key(self):
+        """paper 导出返回 4 字符分组 + 校验和。"""
+        key = backup_module._ensure_key()
+        result = backup_module.export_key(paper=True)
+        self.assertEqual(result["format"], "paper")
+        # 分组按 4 字符一组（空格分隔），去空格后应还原原始密钥
+        self.assertEqual(result["groups"].replace(" ", ""), key)
+        self.assertEqual(result["checksum"], backup_module._key_checksum(key))
+
+    def test_verify_correct_key_matches(self):
+        """正确密钥（含带空格分组）应 match=True。"""
+        key = backup_module._ensure_key()
+        self.assertTrue(backup_module.verify_key(key)["match"])
+        # 带空格的分组格式也应能识别
+        grouped = backup_module._key_groups(key)
+        self.assertTrue(backup_module.verify_key(grouped)["match"])
+
+    def test_verify_wrong_key_mismatches(self):
+        """抄错的密钥应 match=False 并给出双方校验和。"""
+        backup_module._ensure_key()
+        result = backup_module.verify_key("wrong-key-string-that-does-not-match")
+        self.assertFalse(result["match"])
+        self.assertIn("expected_checksum", result)
+        self.assertIn("got_checksum", result)
+
+    def test_verify_without_key_fails_clearly(self):
+        """无本地密钥时 verify 明确报错。"""
+        with self.assertRaises(ValidationError):
+            backup_module.verify_key("anything")
+
+    def test_verify_empty_candidate_fails_clearly(self):
+        """空字符串候选明确报错。"""
+        backup_module._ensure_key()
+        with self.assertRaises(ValidationError):
+            backup_module.verify_key("")

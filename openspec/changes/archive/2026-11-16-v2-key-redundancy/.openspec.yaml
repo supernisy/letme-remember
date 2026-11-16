@@ -1,0 +1,3 @@
+schema: spec-driven
+created: 2026-11-16
+goal: 补备份密钥（backup.key）单点无冗余的落地方案：新增 key-export/key-verify 命令 + 策略文档

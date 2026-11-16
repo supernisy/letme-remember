@@ -226,3 +226,77 @@ def restore(paths, settings, backup_file=None, from_cloud=False):
     plain = _decrypt_bytes(cipher, key)
     _unpack_store(paths, plain)
     return {"file": str(path), "restored": True}
+
+
+# ---------------------------------------------------------------------------
+# 密钥冗余导出 / 校验（方向⑥：backup.key 单点无冗余的落地方案）。
+# 设计原则：不引入密码学依赖（Fernet 密钥本身已是可打印 base64），
+# 只用校验和做「抄写正确性」验证，把「口头提醒离线备份」变成可执行、可核对。
+# ---------------------------------------------------------------------------
+
+def _key_checksum(key: str) -> str:
+    """对密钥做校验和，便于人工抄写后核对（不泄露密钥本身）。"""
+    import hashlib
+    return hashlib.sha256(key.encode("ascii")).hexdigest()[:12]
+
+
+def _key_groups(key: str) -> str:
+    """把 44 字符 base64 密钥按 4 字符一组分块，人眼可读、便于抄写核对。
+
+    分隔符用空格而非连字符——Fernet 密钥是 urlsafe base64，字符集本身
+    含 `-` 和 `_`，用 `-` 做分隔符会与密钥内容撞车、抄写无法区分。
+    空格不在字符集内，天然无歧义。
+    """
+    return " ".join(key[i:i + 4] for i in range(0, len(key), 4))
+
+
+def export_key(paper: bool = False):
+    """导出备份密钥（backup.key）供冗余存储。
+
+    - 无密钥时明确报错（不生成、不静默）。
+    - paper=False：结构化 JSON（存密码管理器 / 第二数字位置）。
+    - paper=True：人眼可读分组格式（打印 / 手抄到纸面），附校验和。
+    """
+    key = _load_key()
+    if key is None:
+        raise ValidationError("本地无备份密钥（%s），请先执行 backup 生成" % KEY_FILE)
+    checksum = _key_checksum(key)
+    if paper:
+        groups = _key_groups(key)
+        return {
+            "format": "paper",
+            "groups": groups,
+            "checksum": checksum,
+            "note": "把整行 groups 抄写到纸面/离线介质（每 4 字符一组、空格分隔）；校验和用于抄写后 key-verify 核对",
+        }
+    return {
+        "format": "json",
+        "key": key,
+        "checksum": checksum,
+        "key_file": str(KEY_FILE),
+        "note": "把 key 连同 checksum 存到第二个物理位置（密码管理器/U盘/云盘），与本地盘分离",
+    }
+
+
+def verify_key(candidate: str):
+    """校验一个抄写回来的密钥是否与本地 backup.key 一致。
+
+    用校验和比对，不返回、不打印真实密钥，避免抄错时泄露误导。
+    """
+    key = _load_key()
+    if key is None:
+        raise ValidationError("本地无备份密钥（%s），无法比对" % KEY_FILE)
+    # 只去掉空格（分组分隔符）；保留 - 和 _（urlsafe base64 的合法字符，
+    # 密钥本身可能含它们，绝不能误删）。
+    candidate = (candidate or "").strip().replace(" ", "")
+    if not candidate:
+        raise ValidationError("请提供待校验的密钥字符串")
+    if candidate == key:
+        return {"match": True, "checksum": _key_checksum(key)}
+    cand_sum = _key_checksum(candidate)
+    return {
+        "match": False,
+        "expected_checksum": _key_checksum(key),
+        "got_checksum": cand_sum,
+        "hint": "校验和不一致，抄写有误；请重新核对分组格式（每 4 字符一组）",
+    }
