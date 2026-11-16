@@ -99,9 +99,11 @@ mem setup --host workbuddy   # 一键把记忆能力接入 WorkBuddy（生成 ho
 ```bash
 mem backup            # 本地加密数据目录，产出密文备份（密钥存 ~/.letme-remember/backup.key）
 mem restore <备份文件>  # 用本地密钥解密恢复
+mem key-export        # 导出密钥供冗余存储（--paper 出人眼分组格式）
+mem key-verify <密钥>  # 校验抄写回来的密钥是否一致
 ```
 
-**红线**：备份在本地加密，云端只存密文；密钥永不上云。**请把 `backup.key` 离线备份到 U 盘或密码管理器**——密钥丢失则云端密文无法恢复。加密依赖 `cryptography`（可选），未安装时 `backup`/`restore` 会明确提示未配置，不影响核心读写。
+**红线**：备份在本地加密，云端只存密文；密钥永不上云。**请把 `backup.key` 冗余存到第二物理位置**（纸面/密码管理器/U 盘）——密钥丢失则云端密文无法恢复。操作步骤见 `docs/key-redundancy.md`：先 `mem key-export --paper` 导出，存走后用 `mem key-verify` 验证抄写无误。加密依赖 `cryptography`（可选），未安装时 `backup`/`restore` 会明确提示未配置，不影响核心读写。
 
 ## 一条记忆长什么样
 
