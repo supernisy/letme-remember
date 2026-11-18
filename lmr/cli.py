@@ -277,7 +277,7 @@ def cmd_list(args):
 
 def cmd_inject(args):
     paths, settings = _paths(args)
-    budget = args.budget or int(settings["injection_budget_bytes"])
+    budget = int(settings["injection_budget_bytes"]) if args.budget is None else int(args.budget)
     # 有 query 时按相关度召回（两段式第一段），并写回 memory_md 供注入
     if getattr(args, "query", None):
         info = index.Index(paths, settings).build_memory_md(
@@ -645,7 +645,7 @@ def cmd_queue(args):
             raise ValidationError("reject 需要候选 id")
         return queue.reject(paths, args.entry_id)
     if action == "expire":
-        days = args.days or queue.DEFAULT_TIMEOUT_DAYS
+        days = queue.DEFAULT_TIMEOUT_DAYS if args.days is None else int(args.days)
         return queue.expire(paths, timeout_days=days)
     raise ValidationError("未知的 queue 子操作: %s" % action)
 

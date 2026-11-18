@@ -293,7 +293,7 @@ class Index:
         if as_of_date is None:
             raise InternalError("as-of 日期非法")
         historical = as_of is not None
-        limit = int(limit or self.settings.get("max_results", 20))
+        limit = int(self.settings.get("max_results", 20)) if limit is None else int(limit)
         conn = self._connect()
         try:
             relevance = {}
@@ -422,7 +422,7 @@ class Index:
         无 query 时按名字全量输出（兼容旧行为）。
         """
         self.sync()
-        budget = int(budget or self.settings.get("injection_budget_bytes", 8192))
+        budget = int(self.settings.get("injection_budget_bytes", 8192)) if budget is None else int(budget)
         if query:
             hits = self.recall(query, limit=limit)
             ordered = [(h["abstract"], h["id"]) for h in hits]
