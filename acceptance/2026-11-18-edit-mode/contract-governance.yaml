@@ -1,0 +1,25 @@
+contract: spec
+intent: |-
+  【永不物理删除】
+  记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+accept:
+  - id: 永不物理删除-1
+    given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+    when: 一条记忆失效
+    then: 系统标记其失效（invalid_at），而非删除文件；失效记忆默认 SHALL 以 expired_penalty（默认 0.1）降权进入检索结果，NOT 硬排除；用户可通过 --as-of 查询任一历史时刻的有效记忆
+    verify: unit
+    verify_source: inferred
+  - id: 永不物理删除-2
+    given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+    when: 失效记忆需要彻底移出检索
+    then: 系统将其归档到 archive 目录，文件仍在磁盘、可追溯；归档后的记忆 SHALL 被硬排除（因为用户已主动移出）
+    verify: unit
+    verify_source: inferred
+  - id: 永不物理删除-3
+    given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+    when: 用户想要删除一条记忆
+    then: 系统 SHALL 引导用户使用 soft-delete（设 frontmatter 的 deleted=true，文件不删、检索排除）；物理删除仅在用户明确确认的「清空回收站」操作中执行；soft-delete 操作 SHALL 与 invalidate 同等处理——操作前自动备份、操作后入 audit 记录
+    verify: unit
+    verify_source: inferred
+out_of_scope:
+  - （本契约由 OpenSpec spec.md 桥接生成，验收范围以 spec 为准）

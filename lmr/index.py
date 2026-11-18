@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS memories (
   created TEXT, updated TEXT, valid_from TEXT, invalid_at TEXT,
   superseded_by TEXT, author TEXT, host TEXT, provenance TEXT,
   applicability TEXT,
-  body TEXT, seg TEXT, archived INTEGER DEFAULT 0
+  body TEXT, seg TEXT, archived INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
   id UNINDEXED, seg, abstract, body, tokenize='unicode61'
@@ -45,6 +45,18 @@ CREATE TABLE IF NOT EXISTS access (
   id TEXT PRIMARY KEY,
   count INTEGER DEFAULT 0,
   last_at TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS trace (
+  trace_id TEXT PRIMARY KEY,
+  source_file TEXT NOT NULL,
+  chunk_range TEXT,
+  llm_model TEXT,
+  llm_temperature REAL,
+  raw_candidate_json TEXT,
+  approved_by TEXT,
+  approval_decision TEXT,
+  stored_memory_id TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
 );
 """
 
@@ -74,7 +86,7 @@ class Index:
         conn.executescript(SCHEMA_SQL)
         # 表结构迁移：旧库的 memories 表缺 host/applicability 列时重建。
         cols = [r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()]
-        if "host" not in cols or "applicability" not in cols:
+        if "host" not in cols or "applicability" not in cols or "deleted" not in cols:
             conn.execute("DROP TABLE memories")
             conn.execute("DROP TABLE IF EXISTS fts")
             conn.execute("DROP TABLE IF EXISTS vec")
@@ -336,7 +348,7 @@ class Index:
                     if invalid_at and invalid_at <= as_of_date:
                         continue
                 else:
-                    if row["archived"]:
+                    if row["archived"] or row["deleted"]:
                         continue
                     # invalid_at 条目不再硬排除，改为后面以 expired_penalty 降权
                 # 语义融合：把余弦相似度映射到 [0,1] 后与关键词分加权。
@@ -418,6 +430,49 @@ class Index:
                 return dict(row) if row else {"id": entry_id, "count": 0, "last_at": ""}
             rows = conn.execute(
                 "SELECT id, count, last_at FROM access ORDER BY count DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def trace_write(self, trace_id, source_file, chunk_range=None,
+                    llm_model=None, llm_temperature=None,
+                    raw_candidate_json=None, approved_by=None,
+                    approval_decision=None, stored_memory_id=None):
+        """写一条蒸馏溯源记录。"""
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO trace(trace_id, source_file, chunk_range, "
+                "llm_model, llm_temperature, raw_candidate_json, approved_by, "
+                "approval_decision, stored_memory_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                (trace_id, source_file, chunk_range,
+                 llm_model, llm_temperature, raw_candidate_json, approved_by,
+                 approval_decision, stored_memory_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def trace_lookup(self, stored_memory_id):
+        """根据记忆 ID 反查蒸馏溯源链。"""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM trace WHERE stored_memory_id=? ORDER BY created_at DESC LIMIT 1",
+                (stored_memory_id,)
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def trace_top_queries(self, limit=10, days=30):
+        """最近 D 天内高频查询词 Top-N（从 access 表提取）。"""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, count FROM access WHERE last_at >= date('now', ?) "
+                "ORDER BY count DESC LIMIT ?",
+                ("-%d days" % days, limit)
             ).fetchall()
             return [dict(r) for r in rows]
         finally:

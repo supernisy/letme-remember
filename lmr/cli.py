@@ -11,9 +11,10 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
-from . import config, distill, importprep, index, proposal, queue, store
+from . import config, distill, edit as edit_module, gitutil, importprep, index, proposal, queue, store
 from . import arbitrator
 from . import llm as llm_module
 from . import judgment
@@ -174,6 +175,31 @@ def _build_parser():
     purge = sub.add_parser("purge", parents=[common], help="真正删除一条错误/无效记忆（需审批，不可逆）")
     purge.add_argument("entry_id")
     purge.add_argument("--reason", default="", help="删除原因（写入审计）")
+
+    edit_cmd = sub.add_parser("edit", parents=[common], help="进入编辑模式：修改记忆字段并预览效果")
+    edit_cmd.add_argument("entry_id", help="记忆 ID")
+
+    unarchive_cmd = sub.add_parser("unarchive", parents=[common], help="把已归档的记忆移回 store 目录")
+    unarchive_cmd.add_argument("entry_id")
+
+    soft_delete_cmd = sub.add_parser("soft-delete", parents=[common], help="软删除：标记 deleted=true，文件不删、检索排除")
+    soft_delete_cmd.add_argument("entry_id")
+    soft_delete_cmd.add_argument("--reason", default="", help="删除原因")
+
+    shred_cmd = sub.add_parser("shred", parents=[common], help="清空回收站：物理删除所有 soft-delete 标记的记忆")
+    shred_cmd.add_argument("entry_ids", nargs="+", help="记忆 ID 列表")
+
+    rollback_cmd = sub.add_parser("rollback", parents=[common], help="从备份恢复一条记忆的上一版本")
+    rollback_cmd.add_argument("entry_id")
+
+    batch_archive_cmd = sub.add_parser("batch-archive", parents=[common], help="批量归档 N 条记忆")
+    batch_archive_cmd.add_argument("entry_ids", nargs="+", help="记忆 ID 列表")
+
+    batch_unarchive_cmd = sub.add_parser("batch-unarchive", parents=[common], help="批量解归档 N 条记忆")
+    batch_unarchive_cmd.add_argument("entry_ids", nargs="+", help="记忆 ID 列表")
+
+    batch_rollback_cmd = sub.add_parser("batch-rollback", parents=[common], help="批量回退：从 snapshot tar 恢复")
+    batch_rollback_cmd.add_argument("batch_id", help="批量操作 ID")
 
     queue_cmd = sub.add_parser("queue", parents=[common], help="查看/处理待审队列（L1/L2 蒸馏候选）")
     queue_cmd.add_argument("action", nargs="?", default="list",
@@ -471,16 +497,28 @@ def cmd_batch_distill(args):
     client = llm_module.make_client(settings, data_config)
     distiller = distill.LLMDistiller(client)
     candidates = distiller.distill(text)
+    llm_model = data_config.get("llm_model", "")
+    trace_id = gitutil.now_iso().replace(":", "").replace("-", "") + "-batch"
     if args.json_output:
-        # hook 异步蒸馏：候选写入文件，不落库（走 staging）
         import json as _json
         out_path = Path(args.json_output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(_json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 写 trace（无 stored_memory_id，标记为 staged）
+        idx = index.Index(paths, settings)
+        idx.trace_write(trace_id, args.file, llm_model=llm_model,
+                        raw_candidate_json=_json.dumps(candidates[:3], ensure_ascii=False),
+                        stored_memory_id="staging:%s" % out_path)
         return {"count": len(candidates), "written": str(out_path)}
     if args.dry_run:
         return {"count": len(candidates), "candidates": candidates}
-    return distill.run_candidates(candidates, paths, settings)
+    outcome = distill.run_candidates(candidates, paths, settings)
+    # 写 trace：记录每条入库记忆
+    idx = index.Index(paths, settings)
+    for item in outcome.get("items", []):
+        idx.trace_write(trace_id + "-" + item["id"][:20], args.file,
+                        llm_model=llm_model, stored_memory_id=item["id"])
+    return outcome
 
 
 def cmd_distill_chunk(args):
@@ -516,6 +554,15 @@ def cmd_distill_chunk(args):
 
     outcome = distill.run_candidates(merged, paths, settings)
     output["outcome"] = outcome
+    # 写分块 trace
+    tid = gitutil.now_iso().replace(":", "").replace("-", "") + "-chunk"
+    llm_model = data_config.get("llm_model", "")
+    for i, chunk in enumerate(result.get("chunks", [])):
+        for item in outcome.get("items", []):
+            index.Index(paths, settings).trace_write(
+                "%s-%d" % (tid, i), args.file,
+                chunk_range=chunk.get("range", "chunk-%d" % i),
+                llm_model=llm_model, stored_memory_id=item["id"])
     return output
 
 
@@ -623,7 +670,138 @@ def cmd_archive(args):
 
 def cmd_purge(args):
     paths, settings = _paths(args)
-    return store.purge(paths, settings, args.entry_id, reason=args.reason)
+    print("purge 已不推荐，建议使用 soft-delete。确认物理删除？[y/N] 已自动拒绝，请用 soft-delete 或手动确认。", file=sys.stderr)
+    raise ValidationError("purge 已废弃，请使用 soft-delete 代替物理删除")
+
+
+def cmd_edit(args):
+    """进入编辑模式：暂存修改、实时预览、退出存档。"""
+    paths, settings = _paths(args)
+    entry_id = args.entry_id
+    from . import edit as edit_module
+    from . import frontmatter, store
+    path = store._find_file(paths, entry_id)
+    raw = path.read_text(encoding="utf-8")
+    meta, body = frontmatter.parse(raw)
+    # initial snapshot
+    edit_module.snapshot(paths, entry_id, meta)
+    print("已进入编辑模式（ID: %s）。支持命令: set <字段> <值> / preview <查询词> / save / discard" % entry_id)
+    print("当前: boost=%s | conclusion=... | reason=..." % meta.get("boost", "1.0"))
+    while True:
+        try:
+            line = input(">> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("已退出编辑模式（未保存）")
+            break
+        if not line:
+            continue
+        parts = line.split(" ", 2)
+        cmd_name = parts[0].lower()
+        if cmd_name == "set" and len(parts) >= 3:
+            field, value = parts[1], parts[2]
+            if field in ("boost", "conclusion", "reason"):
+                meta[field] = value
+                print("  OK: %s = %s" % (field, value))
+            else:
+                print("  不支持字段: %s" % field)
+        elif cmd_name == "preview" and len(parts) >= 2:
+            query = parts[1]
+            idx = index.Index(paths, settings)
+            hits = idx.recall(query, limit=5)
+            for i, h in enumerate(hits, 1):
+                print("  %d. %s  score=%.6f  id=%s" % (i, h["abstract"], h["score"], h["id"]))
+        elif cmd_name == "save":
+            meta["updated"] = gitutil.now_iso()
+            path.write_text(frontmatter.dumps(meta) + "\n" + body)
+            edit_module.snapshot(paths, entry_id, meta)
+            print("已存档 (ID: %s)" % entry_id)
+            break
+        elif cmd_name == "discard":
+            print("已放弃修改 (ID: %s)" % entry_id)
+            break
+        else:
+            print("  未知命令。可用: set / preview / save / discard")
+    return {"id": entry_id, "edited": True}
+
+
+def cmd_unarchive(args):
+    paths, settings = _paths(args)
+    return store.unarchive(paths, settings, args.entry_id)
+
+
+def cmd_soft_delete(args):
+    paths, settings = _paths(args)
+    return store.soft_delete(paths, settings, args.entry_id, reason=args.reason)
+
+
+def cmd_shred(args):
+    paths, settings = _paths(args)
+    return store.shred(paths, settings, args.entry_ids)
+
+
+def cmd_rollback(args):
+    paths, settings = _paths(args)
+    from . import edit as edit_module
+    from . import frontmatter
+    meta, filepath = edit_module.restore(paths, args.entry_id)
+    path = store._find_file(paths, args.entry_id)
+    raw = path.read_text(encoding="utf-8")
+    _, body = frontmatter.parse(raw)
+    meta["updated"] = gitutil.now_iso()
+    path.write_text(frontmatter.dumps(meta) + "\n" + body)
+    store._sync_only(paths, settings)
+    gitutil.commit(paths.root, "rollback %s" % args.entry_id)
+    return {"id": args.entry_id, "rollback": True, "from": filepath}
+
+
+def cmd_batch_archive(args):
+    paths, settings = _paths(args)
+    import tarfile, io
+    ts = datetime.now().strftime("%Y%m%dT%H%M%S")
+    snapshot_path = paths.backups / ("batch-archive-%s.tar" % ts)
+    paths.backups.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(str(snapshot_path), "w") as tar:
+        for eid in args.entry_ids:
+            try:
+                p = store._find_file(paths, eid)
+                tar.add(str(p), arcname=p.name)
+            except Exception:
+                pass
+    ok, fail = 0, 0
+    for eid in args.entry_ids:
+        try:
+            store.archive(paths, settings, eid)
+            ok += 1
+        except Exception as exc:
+            print("ERR archive %s: %s" % (eid, exc), file=sys.stderr)
+            fail += 1
+    return {"archived": ok, "failed": fail, "snapshot": str(snapshot_path)}
+
+
+def cmd_batch_unarchive(args):
+    paths, settings = _paths(args)
+    ok, fail = 0, 0
+    for eid in args.entry_ids:
+        try:
+            store.unarchive(paths, settings, eid)
+            ok += 1
+        except Exception as exc:
+            print("ERR unarchive %s: %s" % (eid, exc), file=sys.stderr)
+            fail += 1
+    return {"unarchived": ok, "failed": fail}
+
+
+def cmd_batch_rollback(args):
+    paths, settings = _paths(args)
+    import tarfile
+    snapshot_path = paths.backups / ("%s.tar" % args.batch_id)
+    if not snapshot_path.is_file():
+        raise ValidationError("snapshot 不存在: %s" % snapshot_path)
+    with tarfile.open(str(snapshot_path), "r") as tar:
+        tar.extractall(path=str(paths.store))
+    store._sync_only(paths, settings)
+    gitutil.commit(paths.root, "batch-rollback %s" % args.batch_id)
+    return {"batch_id": args.batch_id, "restored": True}
 
 
 def cmd_queue(args):
@@ -737,6 +915,14 @@ HANDLERS = {
     "purge": cmd_purge,
     "queue": cmd_queue,
     "setup": cmd_setup,
+    "unarchive": cmd_unarchive,
+    "soft-delete": cmd_soft_delete,
+    "shred": cmd_shred,
+    "rollback": cmd_rollback,
+    "batch-archive": cmd_batch_archive,
+    "batch-unarchive": cmd_batch_unarchive,
+    "batch-rollback": cmd_batch_rollback,
+    "edit": cmd_edit,
     "backup": cmd_backup,
     "backup-sync": cmd_backup_sync,
     "restore": cmd_restore,

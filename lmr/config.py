@@ -140,6 +140,7 @@ class Paths:
         self.memory_md = self.root / "MEMORY.md"
         self.proposals = self.root / "proposals"
         self.staging = self.root / "staging"
+        self.backups = self.staging / "backups"
         self.config = self.root / "config.json"
         self.audit = self.root / "audit.log"
 

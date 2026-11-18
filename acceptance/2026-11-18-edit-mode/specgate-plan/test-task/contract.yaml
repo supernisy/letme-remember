@@ -1,0 +1,259 @@
+contract: spec
+intent: 记忆编辑模式（全操作备份+实时预览）+ 配置管理（GUI参数面板+mock测试）+ 批量运维（双重过滤snapshot）+ 蒸馏溯源（独立trace表）
+accept:
+- id: 编辑模式生命周期-1
+  given: 系统 SHALL 提供编辑模式，用户在 GUI 或 CLI 中进入编辑状态后可反复修改记忆字段并实时预览检索效果，退出时自动存档。
+  when: 用户对一条记忆进入编辑模式
+  then: 系统 SHALL 自动生成一条 initial snapshot，保存该记忆当前的完整 frontmatter，存入 `staging/backups/<id>--<timestamp>.bak.json`；initial
+    snapshot 在用户退出编辑模式前不会被淘汰
+  verify: unit-visual
+  verify_source: inferred
+- id: 编辑模式生命周期-2
+  given: 系统 SHALL 提供编辑模式，用户在 GUI 或 CLI 中进入编辑状态后可反复修改记忆字段并实时预览检索效果，退出时自动存档。
+  when: 用户处在编辑模式中，修改 boost 值
+  then: 系统 SHALL 实时用当前未保存的参数值跑 recall，展示该记忆在指定查询词下的 Top-5 排名变化；此过程中不落盘、不改真实数据
+  verify: unit-visual
+  verify_source: inferred
+- id: 编辑模式生命周期-3
+  given: 系统 SHALL 提供编辑模式，用户在 GUI 或 CLI 中进入编辑状态后可反复修改记忆字段并实时预览检索效果，退出时自动存档。
+  when: 用户退出编辑模式
+  then: 系统 SHALL 将当前最终版本写入 frontmatter 文件；SHALL 在 staging/backups/ 目录保留退出时的新一条备份记录
+  verify: unit-visual
+  verify_source: inferred
+- id: 编辑操作全维度-1
+  given: 编辑模式 SHALL 支持以下操作，每项退出编辑模式时都存档：
+  when: 用户在编辑模式中修改 conclusion 字段
+  then: 退出时新结论写入 frontmatter，备份记录含旧结论
+  verify: unit
+  verify_source: inferred
+- id: 编辑操作全维度-2
+  given: 编辑模式 SHALL 支持以下操作，每项退出编辑模式时都存档：
+  when: 用户在编辑模式中修改 reason 字段
+  then: 退出时新理由写入 frontmatter，备份记录含旧理由
+  verify: unit
+  verify_source: inferred
+- id: 编辑操作全维度-3
+  given: 编辑模式 SHALL 支持以下操作，每项退出编辑模式时都存档：
+  when: 用户在编辑模式中拖动 boost 滑块
+  then: 退出时新 boost 值写入 frontmatter，备份记录含旧 boost；boost 值 SHALL 在 [0, 10] 范围内
+  verify: unit
+  verify_source: inferred
+- id: 编辑操作全维度-4
+  given: 编辑模式 SHALL 支持以下操作，每项退出编辑模式时都存档：
+  when: 用户在编辑模式中将记忆归档
+  then: 记忆文件从 store 目录移到 archive 目录，frontmatter 设 archived=true
+  verify: unit
+  verify_source: inferred
+- id: 编辑操作全维度-5
+  given: 编辑模式 SHALL 支持以下操作，每项退出编辑模式时都存档：
+  when: 用户在编辑模式中将已归档的记忆解归档
+  then: 记忆文件从 archive 目录移回 store 目录，frontmatter 去掉 archived 标记；解归档后若该记忆有 invalid_at
+    字段，仍保持已过期状态（解归档不改变时效）
+  verify: unit
+  verify_source: inferred
+- id: 编辑操作全维度-6
+  given: 编辑模式 SHALL 支持以下操作，每项退出编辑模式时都存档：
+  when: 用户在编辑模式中软删除一条记忆
+  then: 系统 SHALL 在 frontmatter 设 deleted=true，不物理删除文件；软删除的记忆不再进入检索结果；purge 命令 SHALL
+    跳软删除（引导用户使用软删除，物理删除仅在「清空回收站」时执行）
+  verify: unit
+  verify_source: inferred
+- id: 备份淘汰双重过滤-1
+  given: staging/backups/ 目录下的备份 SHALL 按「每 ID 最多 N 版」+「每版最久存 M 天」双重过滤自动淘汰。
+  when: 某记忆 ID 的备份数量超过 N（默认 10）版
+  then: 系统 SHALL 删除最早的一版备份
+  verify: unit
+  verify_source: inferred
+- id: 备份淘汰双重过滤-2
+  given: staging/backups/ 目录下的备份 SHALL 按「每 ID 最多 N 版」+「每版最久存 M 天」双重过滤自动淘汰。
+  when: 某条备份的创建时间超过 M（默认 30）天
+  then: 系统 SHALL 删除该备份
+  verify: unit
+  verify_source: inferred
+- id: 备份淘汰双重过滤-3
+  given: staging/backups/ 目录下的备份 SHALL 按「每 ID 最多 N 版」+「每版最久存 M 天」双重过滤自动淘汰。
+  when: 一条备份同时触发数量上限和时间窗口淘汰
+  then: 以先触发的条件为准删除，不重复删除
+  verify: unit
+  verify_source: inferred
+- id: 蒸馏溯源链路-1
+  given: 系统 SHALL 在蒸馏时记录完整溯源链：原始输入 → LLM 调用参数 → 原始候选 JSON → 审批决策 → 最终入库记忆 ID。
+  when: 系统执行一次蒸馏操作（batch-distill 或 distill-chunk）
+  then: SHALL 在独立的 trace 表中写入一条 trace 记录；记录包含 trace_id、source_file、llm_model、llm_temperature、raw_candidate_json、approved_by、approval_decision、stored_memory_id
+  verify: unit
+  verify_source: inferred
+- id: 蒸馏溯源链路-2
+  given: 系统 SHALL 在蒸馏时记录完整溯源链：原始输入 → LLM 调用参数 → 原始候选 JSON → 审批决策 → 最终入库记忆 ID。
+  when: 用户查询某条记忆的溯源信息
+  then: 系统 SHALL 通过 stored_memory_id 查 trace 表，返回完整的蒸馏链路信息；用户可通过 source_file 定位原始对话
+    transcript
+  verify: unit
+  verify_source: inferred
+- id: 蒸馏溯源链路-3
+  given: 系统 SHALL 在蒸馏时记录完整溯源链：原始输入 → LLM 调用参数 → 原始候选 JSON → 审批决策 → 最终入库记忆 ID。
+  when: 蒸馏使用分块模式（distill-chunk）
+  then: trace 记录 SHALL 额外包含 chunk_range（start/end 字符位置）；每条 chunk 蒸馏出的候选记忆各自关联到同一 source_file
+    的不同位置区间
+  verify: unit
+  verify_source: inferred
+- id: 配置参数面板-1
+  given: GUI SHALL 提供「系统设置」页面，以中文标签展示 10 项可调参数，每项支持 slider 或数字输入。修改参数后 SHALL 实时 mock
+    preview 检索效果，确认后保存。
+  when: 用户打开「系统设置」页面
+  then: SHALL 展示 10 项参数：注入预算上限、最大召回数、新鲜度半衰期、被取代降权系数、过期降权系数、语义关键词混合比、访问热度增益、重要度联动强度、启用大模型蒸馏开关、模型选择；每项参数旁显示当前生效值
+  verify: ax
+  verify_source: inferred
+- id: 配置参数面板-2
+  given: GUI SHALL 提供「系统设置」页面，以中文标签展示 10 项可调参数，每项支持 slider 或数字输入。修改参数后 SHALL 实时 mock
+    preview 检索效果，确认后保存。
+  when: 用户拖动任意参数滑块
+  then: 系统 SHALL 在 300ms debounce 后用临时参数值跑 recall（不落盘）；右侧面板显示 Top-5 检索结果 + 每条的分值分解（匹配度
+    × 排序乘数 × 新鲜度 × 惩罚因子）；快捷查询词列表从 access 表取最近 30 天高频 Top-10，用户可多选；用户可自行输入自定义查询词
+  verify: unit-visual
+  verify_source: inferred
+  invariants:
+  - 预算值从8192改成4096后preview结果条目不减少
+- id: 配置参数面板-3
+  given: GUI SHALL 提供「系统设置」页面，以中文标签展示 10 项可调参数，每项支持 slider 或数字输入。修改参数后 SHALL 实时 mock
+    preview 检索效果，确认后保存。
+  when: 用户点击「保存」
+  then: 系统 SHALL 将当前参数值写入 config.json；后续检索立即使用新参数
+  verify: unit-visual
+  verify_source: inferred
+- id: 编辑模式界面-1
+  given: GUI SHALL 对每条记忆提供「进入编辑」入口。进入编辑模式后展示记忆的完整字段编辑器，编辑过程中实时预览检索效果，退出时存档。
+  when: 用户点击一条记忆的「编辑」按钮；用户点击「保存并退出」
+  then: 系统 SHALL 自动保存 initial snapshot 并进入编辑界面；系统 SHALL 写入最终版本并留档 final snapshot；若用户点击「放弃」，系统
+    SHALL 不存档且丢弃所有未保存修改
+  verify: unit-visual
+  verify_source: inferred
+- id: 编辑模式界面-2
+  given: GUI SHALL 对每条记忆提供「进入编辑」入口。进入编辑模式后展示记忆的完整字段编辑器，编辑过程中实时预览检索效果，退出时存档。
+  when: 用户在编辑模式中拖动 boost 滑块
+  then: 右侧面板 SHALL 实时显示该记忆在当前参数值下的 Top-5 检索排名变化；排位变化用颜色标注（上升=红，下降=绿）
+  verify: unit-visual
+  verify_source: inferred
+- id: 批量运维界面-1
+  given: GUI SHALL 支持跨页面选中多条记忆，执行批量归档、批量解归档、批量改类型、健康扫描。操作前自动 snapshot，支持回退。
+  when: 用户在记忆浏览页面选中多条记忆
+  then: 选中状态 SHALL 保留在前端内存中，切换分页不清空；页面上方显示已选中数量与「执行批量操作」按钮
+  verify: unit-visual
+  verify_source: inferred
+  invariants:
+  - 选中条目数从1改成3后页面显示的已选数量等于3
+- id: 批量运维界面-2
+  given: GUI SHALL 支持跨页面选中多条记忆，执行批量归档、批量解归档、批量改类型、健康扫描。操作前自动 snapshot，支持回退。
+  when: 用户执行批量归档
+  then: 系统 SHALL 在操作前自动 snapshot tar，逐条归档，逐条报 stderr 错误；操作完成后展示成功 N 条 / 失败 M 条的结果概要；snapshot
+    保留规则：最近 3 次 + 30 天内，双重过滤
+  verify: unit-visual
+  verify_source: inferred
+- id: 编辑命令-1
+  given: 系统 SHALL 提供 CLI 编辑命令，支持进入编辑模式、修改记忆字段、预览效果、退出存档。
+  when: 用户执行 `mem.py edit --id <id>`
+  then: 系统 SHALL 自动保存 initial snapshot 并进入交互式编辑提示
+  verify: unit
+  verify_source: inferred
+- id: 编辑命令-2
+  given: 系统 SHALL 提供 CLI 编辑命令，支持进入编辑模式、修改记忆字段、预览效果、退出存档。
+  when: 在编辑模式下执行 `set conclusion "新结论"`
+  then: 系统 SHALL 暂存该修改，不落盘
+  verify: unit
+  verify_source: inferred
+- id: 编辑命令-3
+  given: 系统 SHALL 提供 CLI 编辑命令，支持进入编辑模式、修改记忆字段、预览效果、退出存档。
+  when: 在编辑模式下执行 `preview "查询词"`
+  then: 系统 SHALL 用暂存值跑 recall，返回 Top-5 + 分值分解
+  verify: unit
+  verify_source: inferred
+- id: 编辑命令-4
+  given: 系统 SHALL 提供 CLI 编辑命令，支持进入编辑模式、修改记忆字段、预览效果、退出存档。
+  when: 在编辑模式下执行 `save`
+  then: 系统 SHALL 写入最终版本并留档 final snapshot
+  verify: unit
+  verify_source: inferred
+- id: 归档与解归档命令-1
+  given: 系统 SHALL 提供 archive / unarchive CLI 命令。
+  when: 用户执行 `mem.py archive --id <id>`
+  then: 该记忆从 store 移到 archive，frontmatter 加 archived=true
+  verify: unit
+  verify_source: inferred
+- id: 归档与解归档命令-2
+  given: 系统 SHALL 提供 archive / unarchive CLI 命令。
+  when: 用户执行 `mem.py unarchive --id <id>`
+  then: 该记忆从 archive 移回 store，去掉 archived 标记
+  verify: unit
+  verify_source: inferred
+- id: 软删除命令-1
+  given: 系统 SHALL 提供 soft-delete 命令替代 purge，purge 保留但引导至软删除。
+  when: 用户执行 `mem.py soft-delete --id <id>`
+  then: 系统 SHALL 在 frontmatter 设 deleted=true，不物理删除文件
+  verify: unit
+  verify_source: inferred
+- id: 软删除命令-2
+  given: 系统 SHALL 提供 soft-delete 命令替代 purge，purge 保留但引导至软删除。
+  when: 用户执行 `mem.py purge --id <id>`
+  then: 系统 SHALL 输出提示「purge 已不推荐，建议使用 soft-delete。确认物理删除？[y/N]」；仅当用户确认 y 时才物理删除
+  verify: unit
+  verify_source: inferred
+- id: 回退命令-1
+  given: 系统 SHALL 提供 rollback 命令从备份恢复。
+  when: 用户执行 `mem.py rollback --id <id>`
+  then: 系统 SHALL 从 staging/backups/ 恢复该 ID 的最新一版备份；恢复后该条记忆回到该备份时刻的状态
+  verify: unit
+  verify_source: inferred
+- id: 批量运维命令-1
+  given: 系统 SHALL 提供批量归档、批量解归档、批量改类型命令。
+  when: 用户执行 `mem.py batch-archive --ids <id1> <id2> ...`
+  then: 系统 SHALL 操作前 snapshot tar，逐条归档，逐条报错；返回成功/失败计数
+  verify: unit
+  verify_source: inferred
+  invariants:
+  - 传入ID数从1条改成5条后成功计数随之增加
+- id: 批量运维命令-2
+  given: 系统 SHALL 提供批量归档、批量解归档、批量改类型命令。
+  when: 用户执行 `mem.py batch-rollback --batch-id <id>`
+  then: 系统 SHALL 从 snapshot tar 恢复该批量操作前的状态
+  verify: unit
+  verify_source: inferred
+- id: 备份目录结构与淘汰-1
+  given: 系统 SHALL 在 staging/backups/ 目录下维护编辑备份，按双重过滤规则（每 ID ≤10 版 + ≤30 天）自动淘汰。
+  when: 系统执行一次编辑存档
+  then: SHALL 在 staging/backups/<id>--<timestamp>.bak.json 写入完整 frontmatter；备份文件编码为
+    UTF-8
+  verify: unit
+  verify_source: inferred
+- id: 备份目录结构与淘汰-2
+  given: 系统 SHALL 在 staging/backups/ 目录下维护编辑备份，按双重过滤规则（每 ID ≤10 版 + ≤30 天）自动淘汰。
+  when: 某 ID 备份数 > 10 或某备份 > 30 天
+  then: 系统 SHALL 在执行下一次存档时自动淘汰符合条件的旧备份；淘汰操作不阻塞编辑存档本身
+  verify: unit
+  verify_source: inferred
+- id: 备份目录结构与淘汰-3
+  given: 系统 SHALL 在 staging/backups/ 目录下维护编辑备份，按双重过滤规则（每 ID ≤10 版 + ≤30 天）自动淘汰。
+  when: 用户主动清除数据库中的 deleted=true 条目
+  then: 系统 SHALL 物理删除该记忆文件 + 所有关联备份；git 历史中仍可追溯到该文件的上一个版本
+  verify: unit
+  verify_source: inferred
+- id: 永不物理删除-1
+  given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+  when: 一条记忆失效
+  then: 系统标记其失效（invalid_at），而非删除文件；失效记忆默认 SHALL 以 expired_penalty（默认 0.1）降权进入检索结果，NOT
+    硬排除；用户可通过 --as-of 查询任一历史时刻的有效记忆
+  verify: unit
+  verify_source: inferred
+- id: 永不物理删除-2
+  given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+  when: 失效记忆需要彻底移出检索
+  then: 系统将其归档到 archive 目录，文件仍在磁盘、可追溯；归档后的记忆 SHALL 被硬排除（因为用户已主动移出）
+  verify: unit
+  verify_source: inferred
+- id: 永不物理删除-3
+  given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：新增 soft-delete 替代 purge，物理删除仅在「清空回收站」时执行。
+  when: 用户想要删除一条记忆
+  then: 系统 SHALL 引导用户使用 soft-delete（设 frontmatter 的 deleted=true，文件不删、检索排除）；物理删除仅在用户明确确认的「清空回收站」操作中执行；soft-delete
+    操作 SHALL 与 invalidate 同等处理——操作前自动备份、操作后入 audit 记录
+  verify: unit
+  verify_source: inferred
+out_of_scope:
+- （本契约由 OpenSpec spec.md 桥接生成，验收范围以 spec 为准）

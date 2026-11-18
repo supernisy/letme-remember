@@ -288,6 +288,51 @@ def archive(paths, settings, entry_id):
     return {"id": entry_id, "archived": True, "path": str(target)}
 
 
+def unarchive(paths, settings, entry_id):
+    """把已归档的记忆移回 store 目录。"""
+    path = _find_file(paths, entry_id)
+    if path.parent != paths.archive:
+        return {"id": entry_id, "archived": False, "reason": "不在归档目录"}
+    target = paths.store / path.name
+    shutil.move(str(path), str(target))
+    _sync_only(paths, settings)
+    gitutil.commit(paths.root, "unarchive %s" % entry_id)
+    return {"id": entry_id, "archived": False, "path": str(target)}
+
+
+def soft_delete(paths, settings, entry_id, reason=""):
+    """软删除：设 frontmatter deleted=true，不物理删除文件。"""
+    path = _find_file(paths, entry_id)
+    raw = path.read_text(encoding="utf-8")
+    meta, body = frontmatter.parse(raw)
+    meta["deleted"] = "true"
+    meta["updated"] = gitutil.now_iso()
+    path.write_text(frontmatter.dumps(meta) + "\n" + body)
+    _append_audit(paths, "soft-delete", entry_id, [])
+    if reason:
+        with paths.audit.open("a", encoding="utf-8") as handle:
+            handle.write("%s\tsoft-delete-reason\t%s\t%s\n" % (gitutil.now_iso(), entry_id, reason))
+    _sync_only(paths, settings)
+    gitutil.commit(paths.root, "soft-delete %s" % entry_id)
+    return {"id": entry_id, "deleted": True, "reason": reason}
+
+
+def shred(paths, settings, entry_ids):
+    """彻底清空回收站：物理删除 deleted=true 的记忆文件 + 备份。"""
+    from . import edit as edit_module
+    idx = index.Index(paths, settings)
+    idx.sync()
+    deleted_ids = []
+    for entry_id in entry_ids:
+        path = _find_file(paths, entry_id)
+        os.remove(str(path))
+        edit_module.shred(paths, entry_id)
+        deleted_ids.append(entry_id)
+    _sync_only(paths, settings)
+    gitutil.commit(paths.root, "shred %d entries" % len(deleted_ids))
+    return {"shredded": len(deleted_ids), "ids": deleted_ids}
+
+
 def purge(paths, settings, entry_id, reason=""):
     """真正删除一条错误/无效记忆（与 invalidate 的软失效相对）。
 

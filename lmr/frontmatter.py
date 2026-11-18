@@ -18,19 +18,18 @@ FIELDS = (
     "valid_from",
     "invalid_at",
     "superseded_by",
-    "boost",  # 入库后·排序乘数（0~10）：检索时抬升这条排多靠前。旧名 weight，见 docs/concept-glossary.md
+    "boost",  # 入库后·排序乘数（0~10）
     "author",
-    "host",  # 宿主标识（归一化后）：哪来的（workbuddy/dsh/qianwen/manual），与 author 解耦
+    "host",  # 宿主标识（归一化后）
     "links",
     "provenance",
-    # applicability（适用条件）：固定四槽 + 半开放 extra 兜底，见 docs/concept-glossary.md
-    # 蒸馏时由大模型抽出结构化填值，冲突扫描时脚本做确定性比对（不判语义矛盾）。
-    # 注意 time 与 valid_from 区分：valid_from 是写入事实时间（管衰减），time 是结论适用时间窗（管冲突判定）。
     "applicability_audience",
     "applicability_scenario",
     "applicability_time",
     "applicability_precondition",
-    "applicability_extra",  # 半开放兜底：key=value 用 | 分隔，键自由、值须可读字符串
+    "applicability_extra",
+    "deleted",  # 软删除标记（true=已软删，检索排除；空或false=正常）
+    "archived",  # 归档标记（true=已归档，检索排除；空或false=正常）
 )
 LIST_FIELDS = frozenset({"links", "provenance", "applicability_extra"})
 _RICH_CHARS = frozenset("[]{}")
