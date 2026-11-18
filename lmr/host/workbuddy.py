@@ -61,12 +61,17 @@ class WorkBuddyAdapter(HostAdapter):
         WB_HOOKS_DIR.mkdir(parents=True, exist_ok=True)
         installed = {}
 
-        # 1. 生成 Stop hook 脚本（会话结束 → 后台蒸馏）。
+        # 1. 生成 SessionStart hook 脚本（会话启动 → 拉起服务 + 注入索引）。
+        serve_start_script = _hook_script_path("serve_start")
+        serve_start_script.write_text(self._serve_start_script(paths), encoding="utf-8")
+        installed["serve_start_script"] = str(serve_start_script)
+
+        # 2. 生成 Stop hook 脚本（会话结束 → 后台蒸馏）。
         stop_script = _hook_script_path("stop")
         stop_script.write_text(self._stop_script(paths), encoding="utf-8")
         installed["stop_script"] = str(stop_script)
 
-        # 2. 生成 UserPromptSubmit hook 脚本（提问 → 召回注入）。
+        # 3. 生成 UserPromptSubmit hook 脚本（提问 → 召回注入）。
         recall_script = _hook_script_path("recall")
         recall_script.write_text(self._recall_script(paths), encoding="utf-8")
         installed["recall_script"] = str(recall_script)
@@ -75,6 +80,81 @@ class WorkBuddyAdapter(HostAdapter):
         registered = self._register_hooks()
         installed.update(registered)
         return installed
+
+    def _serve_start_script(self, paths) -> str:
+        """SessionStart hook：拉起常驻召回服务 + 注入全量记忆索引。
+
+        薄壳：先探测端口 7867，无服务则后台拉起；服务就绪后走本地关键词
+        注入 Top-N 记忆索引到宿主上下文，格式与 UserPromptSubmit 相同的 JSON 合约。
+        自保护：mem.py 找不到 / 端口探测失败 / 注入失败 → 静默放行（exit 0）。
+        """
+        mem_py = _posix(REPO_ROOT / "mem.py")
+        data_dir = str(paths.root)
+        return '''"""WorkBuddy SessionStart hook：拉起常驻召回服务 + 注入记忆索引。
+
+薄壳：会话启动时，先探测端口 7867 是否已有服务在监听；
+有则跳过，无则后台启动 mem.py serve（离线加载向量模型约 11 秒）。
+服务就绪后（或已有服务），注入 Top-N 记忆索引到宿主上下文，
+格式与 UserPromptSubmit 相同的 JSON 合约。
+启动失败 / 注入失败绝不影响会话（exit 0）。
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+
+MEM_PY = %r
+DATA_DIR = %r
+SERVE_PORT = 7867
+
+if not os.path.isfile(MEM_PY):
+    sys.exit(0)  # mem.py 不存在 → 放行
+
+def _port_in_use(port, host='127.0.0.1', timeout=0.5):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((host, port))
+        s.close()
+        return True
+    except (socket.error, OSError):
+        return False
+
+try:
+    if not _port_in_use(SERVE_PORT):
+        log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lmr_serve.log")
+        cmd = [sys.executable, MEM_PY, "serve", "--data-dir", DATA_DIR]
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        with open(log_path, "a", encoding="utf-8") as logf:
+            subprocess.Popen(cmd, stdout=logf, stderr=logf,
+                             env=env,
+                             close_fds=True,
+                             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+    try:
+        cmd = [sys.executable, MEM_PY, "inject", "--data-dir", DATA_DIR,
+               "--query", " ", "--limit", "10"]
+        env = dict(os.environ)
+        env["LMR_DISABLE_EMBEDDING"] = "1"
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                                env=env, timeout=10)
+        raw = result.stdout.strip()
+        if raw:
+            output = {
+                "continue": True,
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": raw,
+                },
+            }
+            print(json.dumps(output, ensure_ascii=False))
+    except Exception:
+        pass
+except Exception:
+    pass
+''' % (mem_py, data_dir)
 
     def _stop_script(self, paths) -> str:
         """Stop hook：从 stdin 读 transcript_path，后台异步蒸馏，不阻塞。
@@ -273,10 +353,22 @@ except Exception:
             except ValueError:
                 settings = {}
         hooks = settings.setdefault("hooks", {})
+        serve_start_path = _posix(_hook_script_path("serve_start"))
         stop_path = _posix(_hook_script_path("stop"))
         recall_path = _posix(_hook_script_path("recall"))
 
-        added = {"Stop": False, "UserPromptSubmit": False}
+        added = {"SessionStart": False, "Stop": False, "UserPromptSubmit": False}
+
+        # SessionStart 事件：追加一个 hook（若未注册）。
+        session_entries = hooks.setdefault("SessionStart", [])
+        if not self._already_registered(session_entries, serve_start_path):
+            session_entries.append({
+                "matcher": "startup",
+                "hooks": [{"type": "command",
+                           "command": "%s %s %s" % (WB_PYTHON, WB_HOOK_RUNNER, serve_start_path),
+                           "timeout": 5}],
+            })
+            added["SessionStart"] = True
 
         # Stop 事件：追加一个 hook（若未注册）。
         stop_entries = hooks.setdefault("Stop", [])
