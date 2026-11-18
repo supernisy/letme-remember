@@ -79,6 +79,7 @@ class WorkBuddyAdapter(HostAdapter):
     def _stop_script(self, paths) -> str:
         """Stop hook：从 stdin 读 transcript_path，后台异步蒸馏，不阻塞。
 
+        候选写入 staging/ 暂存文件，不入库；后续由人审批。
         自保护：mem.py 找不到 / 读 stdin 失败 → 静默放行（exit 0）。
         """
         mem_py = _posix(REPO_ROOT / "mem.py")
@@ -86,13 +87,15 @@ class WorkBuddyAdapter(HostAdapter):
         return '''"""WorkBuddy Stop hook：会话结束后台异步蒸馏，不阻塞对话。
 
 薄壳：从 stdin 读 hook JSON 拿 transcript_path，转成对 mem.py
-batch-distill 的调用；蒸馏逻辑在 lmr 引擎里。后台执行，快速返回。
+batch-distill --json-output 的调用，候选存入 staging/ 暂存区；
+蒸馏逻辑在 lmr 引擎里。后台执行，快速返回。
 自保护：mem.py 找不到 / 读 stdin 失败 → 静默放行（exit 0）。
 """
 import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 
 MEM_PY = %r
 DATA_DIR = %r
@@ -106,28 +109,36 @@ try:
 except Exception:
     transcript = ""
 
-if transcript:
+if transcript and os.path.isfile(transcript):
+    ts = datetime.now().isoformat().replace(":", "").split(".")[0]
+    staging_dir = os.path.join(DATA_DIR, "staging")
+    os.makedirs(staging_dir, exist_ok=True)
+    out_file = os.path.join(staging_dir, "hook-candidates-" + ts + ".json")
     cmd = [sys.executable, MEM_PY, "batch-distill", "--data-dir", DATA_DIR,
-           "--file", transcript, "--dry-run"]
-    # 后台异步执行（dry-run 只产候选，不入库，交给待审队列）。
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+           "--file", transcript, "--json-output", out_file]
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass  # 启动失败 → 静默放行
 ''' % (mem_py, data_dir)
 
     def _recall_script(self, paths) -> str:
-        """UserPromptSubmit hook：召回相关记忆注入上下文（两段式第一段）。
+        """UserPromptSubmit hook：召回相关记忆注入上下文（常驻服务客户端版）。
 
-        薄壳：从 stdin 读 prompt，调用 mem.py inject --query 做相关召回，
-        只注入与当前问题相关的摘要（Top-K + 字节预算），而非全量目录。
-        stdout 作为 additionalContext 注入宿主本轮上下文。
+        薄壳：从 stdin 读 prompt，优先向常驻召回服务请求语义召回；
+        服务不可用时降级为本地纯关键词召回。stdout 输出 WorkBuddy hook
+        合约 JSON，含 hookSpecificOutput.additionalContext。
         自保护：mem.py 找不到 / 读 stdin 失败 / 调用异常 → 静默放行。
         """
         mem_py = _posix(REPO_ROOT / "mem.py")
         data_dir = str(paths.root)
-        return '''"""WorkBuddy UserPromptSubmit hook：召回相关记忆注入上下文（两段式）。
+        return '''"""WorkBuddy UserPromptSubmit hook：召回相关记忆注入上下文（常驻服务客户端版）。
 
-薄壳：从 stdin 读 prompt，调用 mem.py inject --query 做关键词+语义召回，
-只注入与当前问题相关的摘要（Top-K + 字节预算），而非全量目录。
-stdout 作为 additionalContext 注入宿主本轮上下文。
+薄壳：从 stdin 读 prompt，优先向常驻召回服务（mem.py serve）发请求拿
+语义召回结果（毫秒级）；服务不可用 / 超时 / 异常时，降级为本地纯关键词
+召回（mem.py inject --query，禁用 embedding），保证绝不让主流程卡死。
+
+stdout 输出 JSON 合约格式，注入宿主本轮上下文。
 自保护：mem.py 找不到 / 读 stdin 失败 / 调用异常 → 静默放行（exit 0）。
 """
 import json
@@ -138,8 +149,13 @@ import sys
 MEM_PY = %r
 DATA_DIR = %r
 
+SERVE_HOST = '127.0.0.1'
+SERVE_PORT = 7867
+SERVE_TIMEOUT = 2.0
+INJECTION_BUDGET_BYTES = 8192
+
 if not os.path.isfile(MEM_PY):
-    sys.exit(0)  # mem.py 不存在 → 放行，绝不让主流程卡死
+    sys.exit(0)
 
 query = ""
 try:
@@ -149,16 +165,98 @@ except Exception:
     query = ""
 
 if not query:
-    sys.exit(0)  # 拿不到问题就放行，不无脑全量注入
+    sys.exit(0)
 
+
+def _recall_from_serve(query):
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(SERVE_TIMEOUT)
+    try:
+        s.connect((SERVE_HOST, SERVE_PORT))
+        s.sendall((json.dumps({"op": "recall", "query": query, "limit": 10})
+                   + "\\n").encode("utf-8"))
+        raw = b""
+        while b"\\n" not in raw:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            raw += chunk
+        resp = json.loads(raw.decode("utf-8", "ignore"))
+        if resp.get("ok"):
+            return resp.get("results", [])
+        return None
+    except Exception:
+        return None
+    finally:
+        s.close()
+
+
+def _format_context_from_results(results, budget_bytes=INJECTION_BUDGET_BYTES):
+    if not results:
+        return ""
+    sorted_results = sorted(
+        results,
+        key=lambda x: float(x.get("boost") or x.get("score") or 1.0),
+        reverse=True,
+    )
+    lines = []
+    total_bytes = 0
+    kept = 0
+    for it in sorted_results:
+        abstract = (it.get("abstract") or "").strip()
+        entry_id = it.get("id") or ""
+        if not abstract:
+            continue
+        line = "- " + abstract + " [" + entry_id + "]\\n"
+        if total_bytes + len(line.encode("utf-8")) > budget_bytes:
+            break
+        lines.append(line)
+        total_bytes += len(line.encode("utf-8"))
+        kept += 1
+    result = "".join(lines)
+    skipped = len(results) - kept
+    if skipped > 0:
+        result += "(已截断 " + str(skipped) + " 条，预算 " + str(budget_bytes) + " bytes)"
+    return result
+
+
+def _emit_json(additional_context):
+    output = {
+        "continue": True,
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": additional_context,
+        },
+    }
+    print(json.dumps(output, ensure_ascii=False))
+
+
+# 1) 优先走常驻服务（毫秒级、带语义向量）。
+try:
+    results = _recall_from_serve(query)
+    if results:
+        ctx = _format_context_from_results(results)
+        if ctx.strip():
+            _emit_json(ctx)
+            sys.exit(0)
+except Exception:
+    pass
+
+# 2) 兜底：本地纯关键词召回（禁用 embedding，零模型零网络，毫秒级）。
 try:
     cmd = [sys.executable, MEM_PY, "inject", "--data-dir", DATA_DIR,
            "--query", query, "--limit", "10"]
+    env = dict(os.environ)
+    env["LMR_DISABLE_EMBEDDING"] = "1"
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                            timeout=30)
-    print(result.stdout, end="")
+                            env=env, timeout=10)
+    raw = result.stdout.strip()
+    if raw:
+        _emit_json(raw)
+    sys.exit(0)
 except Exception:
-    sys.exit(0)  # 任何异常 → 放行
+    sys.exit(0)
 ''' % (mem_py, data_dir)
 
     def _register_hooks(self) -> dict:

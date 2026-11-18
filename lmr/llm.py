@@ -61,8 +61,18 @@ class LLMClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-            raise LLMUnavailable("LLM 调用失败：%s" % exc) from exc
+        except urllib.error.HTTPError as exc:
+            # HTTP 4xx/5xx：带状态码 + 响应体摘要（前 200 字符），不打印完整 auth header
+            body_preview = ""
+            try:
+                body_raw = exc.read(4096)
+                body_preview = body_raw.decode("utf-8", errors="replace")[:200]
+            except Exception:
+                body_preview = "<无法读取响应体>"
+            raise LLMUnavailable("LLM HTTP %d：%s" % (exc.code, body_preview)) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            exc_type = exc.__class__.__name__
+            raise LLMUnavailable("LLM %s：%s" % (exc_type, exc)) from exc
         except ValueError as exc:
             raise LLMUnavailable("LLM 返回非 JSON：%s" % exc) from exc
 

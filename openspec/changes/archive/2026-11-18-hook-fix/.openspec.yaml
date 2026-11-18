@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-11-18
+goal: 修复 WorkBuddy 钩子链路四大问题：P0-1 召回输出格式不符合 JSON 契约导致注入为 None；P0-2 蒸馏结果被
+  stdout→DEVNULL 丢弃导致长期无入库；P1-3 LLM 异常信息不可诊断；P2-4 服务日志中文乱码与重复启动竞争

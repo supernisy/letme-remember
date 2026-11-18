@@ -122,6 +122,8 @@ def _build_parser():
     batch_cmd = sub.add_parser("batch-distill", parents=[common], help="用 LLM 批量蒸馏旧记忆文本")
     batch_cmd.add_argument("--file", required=True, help="待蒸馏的文本文件")
     batch_cmd.add_argument("--dry-run", dest="dry_run", action="store_true", help="只产出候选 JSON，不落库")
+    batch_cmd.add_argument("--json-output", dest="json_output", default=None,
+                           help="候选 JSON 写入文件（用于 hook 异步蒸馏，不依赖 stdout 捕获）")
 
     chunk_cmd = sub.add_parser(
         "distill-chunk", parents=[common],
@@ -469,6 +471,13 @@ def cmd_batch_distill(args):
     client = llm_module.make_client(settings, data_config)
     distiller = distill.LLMDistiller(client)
     candidates = distiller.distill(text)
+    if args.json_output:
+        # hook 异步蒸馏：候选写入文件，不落库（走 staging）
+        import json as _json
+        out_path = Path(args.json_output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(_json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"count": len(candidates), "written": str(out_path)}
     if args.dry_run:
         return {"count": len(candidates), "candidates": candidates}
     return distill.run_candidates(candidates, paths, settings)

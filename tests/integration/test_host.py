@@ -93,7 +93,7 @@ class WorkBuddyAdapterTest(unittest.TestCase):
         self.assertIn("transcript_path", script)
         self.assertNotIn("TRANSCRIPT_PLACEHOLDER", script)
         self.assertIn("batch-distill", script)
-        self.assertIn("--dry-run", script)
+        self.assertIn("--json-output", script)
 
     def test_recall_script_calls_inject(self):
         adapter = WorkBuddyAdapter()

@@ -1,0 +1,111 @@
+contract: spec
+intent: 修复 WorkBuddy 钩子链路四大缺陷：P0-1 召回 JSON 契约 + P0-2 蒸馏持久化 + P1-3 LLM 异常诊断 + P2-4
+  日志编码与端口探测
+accept:
+- id: userpromptsubmit-输出-json-契约-1
+  given: UserPromptSubmit 钩子脚本 SHALL 通过 stdout 输出合法 JSON，符合 WorkBuddy 宿主合约格式。宿主解析不到该格式时，本轮上下文注入为
+    None。
+  when: UserPromptSubmit 钩子成功召回 N 条记忆
+  then: stdout SHALL 输出 `{"continue":true,"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"..."}}`，其中
+    additionalContext 为记忆摘要文本。`ensure_ascii=False`。
+  verify: unit
+  verify_source: inferred
+- id: userpromptsubmit-输出-json-契约-2
+  given: UserPromptSubmit 钩子脚本 SHALL 通过 stdout 输出合法 JSON，符合 WorkBuddy 宿主合约格式。宿主解析不到该格式时，本轮上下文注入为
+    None。
+  when: 钩子脚本无法读取 prompt、无法连接到服务、或召回结果为空
+  then: SHALL exit 0 且不输出任何内容到 stdout（宿主收到空输出即放行，不阻塞用户对话）
+  verify: unit
+  verify_source: inferred
+- id: userpromptsubmit-输出-json-契约-3
+  given: UserPromptSubmit 钩子脚本 SHALL 通过 stdout 输出合法 JSON，符合 WorkBuddy 宿主合约格式。宿主解析不到该格式时，本轮上下文注入为
+    None。
+  when: 常驻服务不可用，走本地关键词兜底（`mem.py inject --query`）
+  then: SHALL 仍输出相同 JSON 结构，`additionalContext` 内容 SHALL 符合 `injection_budget_bytes`（默认
+    8192）预算，超出部分按 boost 排序截断
+  verify: unit
+  verify_source: inferred
+  invariants:
+  - 预算值改成4096后注入条目不减少
+- id: 注入预算硬约束-1
+  given: 注入到上下文的记忆摘要文本 SHALL 有字节硬上限 `injection_budget_bytes`（默认 8192），且超出时优先保留高 boost
+    条目。
+  when: 召回的 N 条记忆摘要总字节数超过 `injection_budget_bytes`
+  then: SHALL 按 boost 降序排列后截断至预算内，截断处标注「已截断 N 条」；截断后的输出字节数 ≤ `injection_budget_bytes`；截断后条目数
+    < 截断前条目数（单调递减）
+  verify: unit
+  verify_source: inferred
+- id: 注入预算硬约束-2
+  given: 注入到上下文的记忆摘要文本 SHALL 有字节硬上限 `injection_budget_bytes`（默认 8192），且超出时优先保留高 boost
+    条目。
+  when: 召回的 N 条记忆摘要总字节数 ≤ `injection_budget_bytes`
+  then: SHALL 全部注入，不截断
+  verify: unit
+  verify_source: inferred
+- id: 宿主会话边界触发-1
+  given: 宿主 SHALL 在会话开始与会话结束两个边界点，通过标准接口自动触发记忆的读取与写入，用户无需手动执行任何命令。**修改**：蒸馏候选 SHALL
+    被持久化至暂存区供后续审批，不得丢弃。
+  when: 宿主的会话开始事件（如 SessionStart）触发
+  then: 宿主适配器 SHALL 自动调用注入接口，把相关记忆索引塞入上下文，无需用户操作
+  verify: contract-test
+  verify_source: inferred
+- id: 宿主会话边界触发-2
+  given: 宿主 SHALL 在会话开始与会话结束两个边界点，通过标准接口自动触发记忆的读取与写入，用户无需手动执行任何命令。**修改**：蒸馏候选 SHALL
+    被持久化至暂存区供后续审批，不得丢弃。
+  when: 宿主的会话结束事件（如 SessionEnd/Stop）触发
+  then: 宿主适配器 SHALL 自动把本次会话内容交给蒸馏流程，在后台异步提炼候选记忆，不阻塞用户下一轮输入；蒸馏候选 SHALL 写入私有数据目录下的暂存文件（如
+    `staging/` 带时间戳），不得将 stdout 导向 DEVNULL
+  verify: contract-test
+  verify_source: inferred
+- id: 宿主会话边界触发-3
+  given: 宿主 SHALL 在会话开始与会话结束两个边界点，通过标准接口自动触发记忆的读取与写入，用户无需手动执行任何命令。**修改**：蒸馏候选 SHALL
+    被持久化至暂存区供后续审批，不得丢弃。
+  when: Stop 钩子蒸馏过程发生异常
+  then: 异常信息 SHALL 写入 stderr 日志，不得打印 API key 与完整 transcript 正文
+  verify: contract-test
+  verify_source: inferred
+- id: 后台异步执行-1
+  given: 会话结束触发的蒸馏 SHALL 在后台异步执行，独立于主对话上下文，SHALL NOT 阻塞用户、SHALL NOT 占用主对话的 token 预算。**修改**：常驻召回服务的启动
+    SHALL 具备端口探测避免重复拉起，且日志 SHALL 以 UTF-8 编码写入。
+  when: 会话结束时触发后台蒸馏
+  then: 蒸馏在独立上下文执行，用户可立即开始下一轮对话，不等待蒸馏完成
+  verify: unit
+  verify_source: inferred
+- id: 后台异步执行-2
+  given: 会话结束触发的蒸馏 SHALL 在后台异步执行，独立于主对话上下文，SHALL NOT 阻塞用户、SHALL NOT 占用主对话的 token 预算。**修改**：常驻召回服务的启动
+    SHALL 具备端口探测避免重复拉起，且日志 SHALL 以 UTF-8 编码写入。
+  when: 后台蒸馏因故失败
+  then: Stop 钩子 exit 0，宿主对话不受阻断；蒸馏失败的错误信息写入 stderr 日志（不印 API key 与 transcript），供后续排查
+  verify: contract-test
+  verify_source: inferred
+- id: 后台异步执行-3
+  given: 会话结束触发的蒸馏 SHALL 在后台异步执行，独立于主对话上下文，SHALL NOT 阻塞用户、SHALL NOT 占用主对话的 token 预算。**修改**：常驻召回服务的启动
+    SHALL 具备端口探测避免重复拉起，且日志 SHALL 以 UTF-8 编码写入。
+  when: SessionStart 钩子尝试启动常驻召回服务
+  then: SHALL 先探测端口 7867 是否已有服务在监听；如已有服务则静默跳过；如无服务则启动
+  verify: unit
+  verify_source: inferred
+- id: 后台异步执行-4
+  given: 会话结束触发的蒸馏 SHALL 在后台异步执行，独立于主对话上下文，SHALL NOT 阻塞用户、SHALL NOT 占用主对话的 token 预算。**修改**：常驻召回服务的启动
+    SHALL 具备端口探测避免重复拉起，且日志 SHALL 以 UTF-8 编码写入。
+  when: 常驻召回服务输出日志
+  then: 日志文件 SHALL 以 UTF-8 编码写入，中文内容不出现乱码
+  verify: unit
+  verify_source: inferred
+- id: llm-异常信息可诊断化-1
+  given: LLM 客户端在调用失败时 SHALL 在异常信息中附带 HTTP 状态码和响应体摘要（前 200 字符），使「为什么失败」可被定位，不再只报告笼统的「LLM
+    调用失败」。
+  when: LLM API 返回 HTTP 4xx/5xx 错误
+  then: '`LLMUnavailable` 异常消息 SHALL 包含 HTTP 状态码与响应体前 200 字符明文'
+  verify: state-matrix
+  verify_source: inferred
+- id: llm-异常信息可诊断化-2
+  given: LLM 客户端在调用失败时 SHALL 在异常信息中附带 HTTP 状态码和响应体摘要（前 200 字符），使「为什么失败」可被定位，不再只报告笼统的「LLM
+    调用失败」。
+  when: LLM API 调用发生网络错误或超时
+  then: '`LLMUnavailable` 异常消息 SHALL 包含异常类型名（如 `TimeoutError`、`URLError`）；`LLMUnavailable`
+    异常类型字段 SHALL 可通过 `exc.__cause__.__class__.__name__` 访问到原始异常类型'
+  verify: state-matrix
+  verify_source: inferred
+out_of_scope:
+- （本契约由 OpenSpec spec.md 桥接生成，验收范围以 spec 为准）
