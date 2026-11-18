@@ -4,9 +4,13 @@
 「报告解析 → 分级裁决」与「降级路径」两条纯代码逻辑。
 """
 
+import os
 import unittest
 
+from pathlib import Path
+
 from lmr import judgment
+from lmr import llm as llm_module
 from lmr.llm import LLMUnavailable, resolve_api_key
 
 import pytest
@@ -281,12 +285,28 @@ class TestFindRelatedEntries(unittest.TestCase):
 
 
 class TestResolveKey(unittest.TestCase):
+    """密钥解析优先级：环境变量 > .llm_key 文件 > data_config > 用户级 config。"""
+
+    def setUp(self):
+        from unittest import mock
+        import tempfile
+        self._tmp_key_path = Path(tempfile.mkdtemp()) / ".llm_key"
+        self._tmp_key_path.parent.mkdir(parents=True, exist_ok=True)
+        self._patch = mock.patch.object(llm_module, "LLM_KEY_FILE", self._tmp_key_path)
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+
     def test_env_priority(self):
-        import os
         os.environ["LMR_LLM_KEY"] = "env-key"
         key = resolve_api_key({}, {"llm_key": "config-key"})
         self.assertEqual(key, "env-key")
         del os.environ["LMR_LLM_KEY"]
+
+    def test_file_key_priority_over_config(self):
+        """文件密钥（~/.letme-remember/.llm_key）优于 data_config 级别。"""
+        self._tmp_key_path.write_text("file-key\n", encoding="utf-8")
+        key = resolve_api_key({}, {"llm_key": "config-key"})
+        self.assertEqual(key, "file-key")
 
     def test_fallback_to_config(self):
         key = resolve_api_key({}, {"llm_key": "config-key"})

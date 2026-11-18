@@ -14,8 +14,10 @@ import json
 import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 ENV_LLM_KEY = "LMR_LLM_KEY"
+LLM_KEY_FILE = Path.home() / ".letme-remember" / ".llm_key"
 
 
 class LLMUnavailable(RuntimeError):
@@ -89,11 +91,25 @@ class LLMClient:
 
 
 def resolve_api_key(settings, data_config):
-    """解析 api_key：环境变量 > 数据目录 config > 用户级 config。"""
-    for source in (os.environ.get(ENV_LLM_KEY), data_config.get("llm_key"), settings.get("llm_key")):
-        if source:
-            return source
-    return ""
+    """解析 api_key：环境变量 > ~/.letme-remember/.llm_key 文件 > 数据目录 config > 用户级 config。"""
+    # 1) 环境变量（最安全，启动脚本注入）
+    env_key = os.environ.get(ENV_LLM_KEY, "").strip()
+    if env_key and not env_key.startswith("sk-NO-KEY"):
+        return env_key
+    # 2) 独立密钥文件（不在备份 tar 里，不会随 config.json 加密上云）
+    try:
+        if LLM_KEY_FILE.is_file():
+            file_key = LLM_KEY_FILE.read_text(encoding="utf-8").strip()
+            if file_key and not file_key.startswith("sk-NO-KEY"):
+                return file_key
+    except (OSError, PermissionError):
+        pass
+    # 3) 数据目录 config.json（兜底）
+    config_key = data_config.get("llm_key", "").strip()
+    if config_key and not config_key.startswith("sk-NO-KEY"):
+        return config_key
+    # 4) 用户级 config
+    return (settings.get("llm_key") or "").strip()
 
 
 def make_client(settings, data_config):
