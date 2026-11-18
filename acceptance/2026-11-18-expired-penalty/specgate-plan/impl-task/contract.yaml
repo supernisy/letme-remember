@@ -1,0 +1,42 @@
+contract: spec
+intent: invalid_at 从硬排除改为可配 penalty，过期条目降权不消失；superseded_by+invalid_at 叠加
+accept:
+- id: 永不物理删除-1
+  given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：失效记忆默认降权但不硬排除，仍可被检索到。
+  when: 一条记忆失效
+  then: 系统标记其失效（invalid_at），而非删除文件；失效记忆默认 SHALL 以 expired_penalty（默认 0.1）降权进入检索结果，NOT
+    硬排除；用户可通过 --as-of 查询任一历史时刻的有效记忆
+  verify: unit
+  verify_source: inferred
+- id: 永不物理删除-2
+  given: 记忆文件 SHALL 永不物理删除，只标记失效 + 归档。**修改**：失效记忆默认降权但不硬排除，仍可被检索到。
+  when: 失效记忆需要彻底移出检索
+  then: 系统将其归档到 archive 目录，文件仍在磁盘、可追溯；归档后的记忆 SHALL 被硬排除（因为用户已主动移出）
+  verify: unit
+  verify_source: inferred
+- id: 过期条目可配降权-1
+  given: 有 invalid_at 的过期条目 SHALL 不硬排除，而是以可配 penalty 降权参与检索排序。superseded_by 与 invalid_at
+    共存时，penalty 叠加。
+  when: 检索命中一条有 invalid_at 的过期条目
+  then: 该条目 SHALL 以 expired_penalty（默认 0.1）乘入 score，NOT 被硬排除；过期条目不再叠加 recency 衰减（通过
+    penalty 已表达时效终结）
+  verify: unit
+  verify_source: inferred
+- id: 过期条目可配降权-2
+  given: 有 invalid_at 的过期条目 SHALL 不硬排除，而是以可配 penalty 降权参与检索排序。superseded_by 与 invalid_at
+    共存时，penalty 叠加。
+  when: 检索命中一条同时有 superseded_by 和 invalid_at 的条目
+  then: 该条目的 penalty SHALL 等于 supersede_penalty × expired_penalty 的乘积；supersede_penalty
+    默认 0.5、expired_penalty 默认 0.1，乘积默认 0.05
+  verify: unit
+  verify_source: inferred
+- id: 过期条目可配降权-3
+  given: 有 invalid_at 的过期条目 SHALL 不硬排除，而是以可配 penalty 降权参与检索排序。superseded_by 与 invalid_at
+    共存时，penalty 叠加。
+  when: 用户以 --as-of 参数查询历史时刻
+  then: as_of_date 落在 valid_from 至 invalid_at 区间内时 SHALL 召回且 score 不含 penalty；as_of_date
+    在区间外时 SHALL 不返回该条目
+  verify: unit
+  verify_source: inferred
+out_of_scope:
+- （本契约由 OpenSpec spec.md 桥接生成，验收范围以 spec 为准）

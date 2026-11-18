@@ -29,6 +29,8 @@ DEFAULT_SETTINGS = {
     "recency_decay_base": 0.5,
     # 被取代条目（带 superseded_by）在检索时的降权因子，<1；幅度后期用指标调
     "supersede_penalty": 0.5,
+    # 过期条目（带 invalid_at）在检索时的降权因子，默认 0.1；不再硬排除
+    "expired_penalty": 0.1,
     # boost = 入库后排序乘数（0~10），检索时抬升条目排位（旧名 weight，见 docs/concept-glossary.md）
     "boost_min": 0.0,
     "boost_max": 10.0,

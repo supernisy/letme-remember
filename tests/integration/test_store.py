@@ -97,7 +97,7 @@ class TestWriteChain(MemTestCase):
         self.assertEqual(self.files(), [])
 
     def test_invalidate_never_deletes(self):
-        # @req 3.5
+        # @req 3.5  invalidate 不物理删除，但过期条目以 penalty 降权仍可见
         out = self.make(
             name="会被取代的条目",
             valid_from=(date.today() - timedelta(days=10)).isoformat(),
@@ -106,7 +106,13 @@ class TestWriteChain(MemTestCase):
         result = store.invalidate(self.paths, self.settings, out["id"], superseded_by="新条目")
         self.assertTrue(path.is_file())
         idx = index.Index(self.paths, self.settings)
-        self.assertFalse(idx.recall("会被取代的条目"))
+        # 过期+取代叠加仍可召回，但 score 极低
+        hits = idx.recall("会被取代的条目")
+        ids = [h["id"] for h in hits]
+        self.assertIn(out["id"], ids)     # 不丢
+        for h in hits:
+            if h["id"] == out["id"]:
+                self.assertLess(h["score"], 0.1)  # 0.05x 乘积，极低
         earlier = (date.fromisoformat(result["invalid_at"]) - timedelta(days=1)).isoformat()
         historical = idx.recall("会被取代的条目", as_of=earlier)
         self.assertTrue(any(hit["id"] == out["id"] for hit in historical))

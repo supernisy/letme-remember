@@ -336,20 +336,28 @@ class Index:
                     if invalid_at and invalid_at <= as_of_date:
                         continue
                 else:
-                    if row["invalid_at"] or row["archived"]:
+                    if row["archived"]:
                         continue
+                    # invalid_at 条目不再硬排除，改为后面以 expired_penalty 降权
                 # 语义融合：把余弦相似度映射到 [0,1] 后与关键词分加权。
                 sem = semantic.get(rowid, 0.0)
                 sw = float(self.settings.get("semantic_mix", 0.5))
                 fused = (1.0 - sw) * rel + sw * (0.5 + 0.5 * sem)
-                # 被取代条目（带 superseded_by）降权，但不排除；幅度由配置控制，后期用指标调。
+                # 被取代条目（带 superseded_by）降权，但不排除；幅度由配置控制。
                 penalty = 1.0
                 if row["superseded_by"]:
-                    penalty = float(self.settings.get("supersede_penalty", 0.5))
+                    penalty *= float(self.settings.get("supersede_penalty", 0.5))
+                # 过期条目（带 invalid_at）降权，不再硬排除；过期条目不叠加 recency 衰减。
+                has_expired = bool(row["invalid_at"])
+                if has_expired:
+                    penalty *= float(self.settings.get("expired_penalty", 0.1))
                 # boost 基准 + 访问回馈上调；再与新鲜度联动（boost 高衰减慢）。
                 base_boost = float(row["boost"])
                 boost = self._boost_effective(base_boost, access_counts.get(row["id"], 0))
-                score = fused * boost * self._recency(row["valid_from"], as_of_date, boost=boost) * penalty
+                if has_expired:
+                    score = fused * boost * penalty
+                else:
+                    score = fused * boost * self._recency(row["valid_from"], as_of_date, boost=boost) * penalty
                 results.append({
                     "id": row["id"], "abstract": row["abstract"], "type": row["type"],
                     "score": round(score, 6), "path": row["path"],

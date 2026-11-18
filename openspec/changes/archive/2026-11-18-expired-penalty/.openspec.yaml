@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-11-18
+goal: invalid_at 条目从硬排除改为可配
+  penalty（expired_penalty=0.1），不再完全不可见。superseded_by+invalid_at 共存时叠加
+  penalty。不再追加 include-expired 开关。
