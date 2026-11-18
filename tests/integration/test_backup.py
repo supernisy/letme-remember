@@ -233,6 +233,12 @@ class KeyExportTest(MemTestCase):
         self.key_patch = mock.patch.object(backup_module, "KEY_FILE", self.tmp_path() / "backup.key")
         self.key_patch.start()
         self.addCleanup(self.key_patch.stop)
+        # cryptography 为可选依赖，未安装时整组 skip（不是失败）。
+        self.crypto_available = backup_module._fernet() is not None
+
+    def _skip_if_no_crypto(self):
+        if not self.crypto_available:
+            self.skipTest("cryptography 未安装（可选依赖），跳过密钥类测试")
 
     def tmp_path(self):
         from pathlib import Path
@@ -246,6 +252,7 @@ class KeyExportTest(MemTestCase):
 
     def test_export_json_returns_key_and_checksum(self):
         """json 导出返回 key + checksum + key_file。"""
+        self._skip_if_no_crypto()
         key = backup_module._ensure_key()
         result = backup_module.export_key(paper=False)
         self.assertEqual(result["format"], "json")
@@ -255,6 +262,7 @@ class KeyExportTest(MemTestCase):
 
     def test_export_paper_returns_grouped_key(self):
         """paper 导出返回 4 字符分组 + 校验和。"""
+        self._skip_if_no_crypto()
         key = backup_module._ensure_key()
         result = backup_module.export_key(paper=True)
         self.assertEqual(result["format"], "paper")
@@ -264,6 +272,7 @@ class KeyExportTest(MemTestCase):
 
     def test_verify_correct_key_matches(self):
         """正确密钥（含带空格分组）应 match=True。"""
+        self._skip_if_no_crypto()
         key = backup_module._ensure_key()
         self.assertTrue(backup_module.verify_key(key)["match"])
         # 带空格的分组格式也应能识别
@@ -272,6 +281,7 @@ class KeyExportTest(MemTestCase):
 
     def test_verify_wrong_key_mismatches(self):
         """抄错的密钥应 match=False 并给出双方校验和。"""
+        self._skip_if_no_crypto()
         backup_module._ensure_key()
         result = backup_module.verify_key("wrong-key-string-that-does-not-match")
         self.assertFalse(result["match"])
