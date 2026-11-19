@@ -85,11 +85,11 @@ class TestAcceptanceJourney(unittest.TestCase):
         code, out, err = self.run_mem("invalidate", entry_id, "--by", "新条目")
         self.assertEqual(code, 0, f"invalidate 失败: {err}")
 
-        # 9. 失效后不可见（默认召回不含失效条目）
+        # 8. 失效后降权可见（expired_penalty，不再硬排除）
         code, out, err = self.run_mem("recall", "记忆")
         self.assertEqual(code, 0)
         hits = json.loads(out)
-        self.assertFalse(any(h["id"] == entry_id for h in hits), "失效条目默认不可见")
+        self.assertTrue(any(h["id"] == entry_id for h in hits), "失效条目应降权可见而非消失")
 
         # 10. 重建索引不丢数据（另一条仍可召回）
         self.run_mem("record", "--name", "留存条目", "--abstract", "虚构：重建验证",

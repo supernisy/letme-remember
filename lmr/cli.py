@@ -304,10 +304,14 @@ def cmd_list(args):
 def cmd_inject(args):
     paths, settings = _paths(args)
     budget = int(settings["injection_budget_bytes"]) if args.budget is None else int(args.budget)
-    # 有 query 时按相关度召回（两段式第一段），并写回 memory_md 供注入
-    if getattr(args, "query", None):
+    query = getattr(args, "query", None)
+    if query is not None:
+        query = query.strip()
+    # 有有效 query 时按相关度召回（两段式第一段），并写回 memory_md 供注入；
+    # 无 query 或空 query 时按 boost×recency 取 Top-N（索引模式）。
+    if query:
         info = index.Index(paths, settings).build_memory_md(
-            budget=budget, query=args.query, limit=getattr(args, "limit", None))
+            budget=budget, query=query, limit=getattr(args, "limit", None))
         if not paths.memory_md.is_file():
             return ""
         return paths.memory_md.read_text(encoding="utf-8")
@@ -517,7 +521,8 @@ def cmd_batch_distill(args):
     idx = index.Index(paths, settings)
     for item in outcome.get("items", []):
         idx.trace_write(trace_id + "-" + item["id"][:20], args.file,
-                        llm_model=llm_model, stored_memory_id=item["id"])
+                        llm_model=llm_model, llm_temperature=0.0,
+                        stored_memory_id=item["id"])
     return outcome
 
 
@@ -686,6 +691,7 @@ def cmd_edit(args):
     # initial snapshot
     edit_module.snapshot(paths, entry_id, meta)
     print("已进入编辑模式（ID: %s）。支持命令: set <字段> <值> / preview <查询词> / save / discard" % entry_id)
+    body_sections = frontmatter.body_sections(body)
     print("当前: boost=%s | conclusion=... | reason=..." % meta.get("boost", "1.0"))
     while True:
         try:
@@ -699,9 +705,16 @@ def cmd_edit(args):
         cmd_name = parts[0].lower()
         if cmd_name == "set" and len(parts) >= 3:
             field, value = parts[1], parts[2]
-            if field in ("boost", "conclusion", "reason"):
+            if field == "boost":
+                value = str(max(0.0, min(10.0, float(value))))
                 meta[field] = value
-                print("  OK: %s = %s" % (field, value))
+                print("  OK: boost = %s" % value)
+            elif field == "conclusion":
+                body_sections["结论"] = value
+                print("  OK: conclusion <= %s" % value)
+            elif field == "reason":
+                body_sections["理由"] = value
+                print("  OK: reason <= %s" % value)
             else:
                 print("  不支持字段: %s" % field)
         elif cmd_name == "preview" and len(parts) >= 2:
@@ -710,9 +723,27 @@ def cmd_edit(args):
             hits = idx.recall(query, limit=5)
             for i, h in enumerate(hits, 1):
                 print("  %d. %s  score=%.6f  id=%s" % (i, h["abstract"], h["score"], h["id"]))
+                print("     匹配度=%.4f 排序乘数=%.2f 新鲜度=%.4f 惩罚因子=%.4f" % (
+                    h.get("fused", 0), h.get("boost_val", 0),
+                    h.get("recency", 0), h.get("penalty", 0)))
         elif cmd_name == "save":
             meta["updated"] = gitutil.now_iso()
-            path.write_text(frontmatter.dumps(meta) + "\n" + body)
+            body = frontmatter.make_body(
+                body_sections.get("结论", ""),
+                body_sections.get("理由", ""))
+            path.write_text(frontmatter.render(meta, body))
+        elif cmd_name == "preview" and len(parts) >= 2:
+            query = parts[1]
+            idx = index.Index(paths, settings)
+            hits = idx.recall(query, limit=5)
+            for i, h in enumerate(hits, 1):
+                print("  %d. %s  score=%.6f  id=%s" % (i, h["abstract"], h["score"], h["id"]))
+                print("     匹配度=%.4f 排序乘数=%.2f 新鲜度=%.4f 惩罚因子=%.4f" % (
+                    h.get("fused", 0), h.get("boost_val", 0),
+                    h.get("recency", 0), h.get("penalty", 0)))
+        elif cmd_name == "save":
+            meta["updated"] = gitutil.now_iso()
+            path.write_text(frontmatter.render(meta, body))
             edit_module.snapshot(paths, entry_id, meta)
             print("已存档 (ID: %s)" % entry_id)
             break
@@ -748,7 +779,7 @@ def cmd_rollback(args):
     raw = path.read_text(encoding="utf-8")
     _, body = frontmatter.parse(raw)
     meta["updated"] = gitutil.now_iso()
-    path.write_text(frontmatter.dumps(meta) + "\n" + body)
+    path.write_text(frontmatter.render(meta, body))
     store._sync_only(paths, settings)
     gitutil.commit(paths.root, "rollback %s" % args.entry_id)
     return {"id": args.entry_id, "rollback": True, "from": filepath}

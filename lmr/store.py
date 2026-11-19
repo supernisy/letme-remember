@@ -281,6 +281,12 @@ def archive(paths, settings, entry_id):
     path = _find_file(paths, entry_id)
     if path.parent == paths.archive:
         return {"id": entry_id, "archived": True}
+    # 写 frontmatter 标记（changed hash 触发索引更新，修复 ghost 行）
+    raw = path.read_text(encoding="utf-8")
+    meta, body = frontmatter.parse(raw)
+    meta["archived"] = "true"
+    meta["updated"] = gitutil.now_iso()
+    path.write_text(frontmatter.render(meta, body))
     target = paths.archive / path.name
     shutil.move(str(path), str(target))
     _sync_only(paths, settings)
@@ -293,6 +299,12 @@ def unarchive(paths, settings, entry_id):
     path = _find_file(paths, entry_id)
     if path.parent != paths.archive:
         return {"id": entry_id, "archived": False, "reason": "不在归档目录"}
+    # 写 frontmatter 去标记
+    raw = path.read_text(encoding="utf-8")
+    meta, body = frontmatter.parse(raw)
+    meta.pop("archived", None)
+    meta["updated"] = gitutil.now_iso()
+    path.write_text(frontmatter.render(meta, body))
     target = paths.store / path.name
     shutil.move(str(path), str(target))
     _sync_only(paths, settings)
@@ -302,12 +314,15 @@ def unarchive(paths, settings, entry_id):
 
 def soft_delete(paths, settings, entry_id, reason=""):
     """软删除：设 frontmatter deleted=true，不物理删除文件。"""
+    from . import edit as edit_module
     path = _find_file(paths, entry_id)
     raw = path.read_text(encoding="utf-8")
     meta, body = frontmatter.parse(raw)
+    # 操作前自动备份
+    edit_module.snapshot(paths, entry_id, meta)
     meta["deleted"] = "true"
     meta["updated"] = gitutil.now_iso()
-    path.write_text(frontmatter.dumps(meta) + "\n" + body)
+    path.write_text(frontmatter.render(meta, body))
     _append_audit(paths, "soft-delete", entry_id, [])
     if reason:
         with paths.audit.open("a", encoding="utf-8") as handle:

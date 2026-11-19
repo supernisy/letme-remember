@@ -19,7 +19,7 @@ DEFAULT_MAX_AGE_DAYS = 30
 def snapshot(paths, entry_id, frontmatter):
     """拍一条备份快照，返回文件路径。"""
     _ensure_backup_dir(paths)
-    ts = datetime.now().strftime("%Y%m%dT%H%M%S")
+    ts = datetime.now().strftime("%Y%m%dT%H%M%S%f")[:18]  # 毫秒级去重
     filename = "%s--%s.bak.json" % (entry_id, ts)
     filepath = paths.backups / filename
     filepath.write_text(json.dumps(frontmatter, ensure_ascii=False, indent=2), encoding="utf-8")

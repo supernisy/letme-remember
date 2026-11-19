@@ -219,13 +219,14 @@ class Index:
                     meta["author"], meta["host"], "|".join(meta["provenance"]),
                     applicability_json, body, seg,
                     1 if path.parent == self.paths.archive else 0,
+                    1 if meta.get("deleted") in ("true", "1") else 0,
                 )
                 if existing:
                     rowid = existing["rowid"]
                     conn.execute(
                         "UPDATE memories SET path=?, hash=?, name=?, abstract=?, type=?, boost=?, "
                         "created=?, updated=?, valid_from=?, invalid_at=?, superseded_by=?, "
-                        "author=?, host=?, provenance=?, applicability=?, body=?, seg=?, archived=? WHERE rowid=?",
+                        "author=?, host=?, provenance=?, applicability=?, body=?, seg=?, archived=?, deleted=? WHERE rowid=?",
                         values[1:] + (rowid,),
                     )
                     stats["updated"] += 1
@@ -233,7 +234,7 @@ class Index:
                     cursor = conn.execute(
                         "INSERT INTO memories(id, path, hash, name, abstract, type, boost, "
                         "created, updated, valid_from, invalid_at, superseded_by, author, host, "
-                        "provenance, applicability, body, seg, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "provenance, applicability, body, seg, archived, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         values,
                     )
                     rowid = cursor.lastrowid
@@ -374,6 +375,9 @@ class Index:
                     "id": row["id"], "abstract": row["abstract"], "type": row["type"],
                     "score": round(score, 6), "path": row["path"],
                     "semantic": round(float(sem), 6),
+                    "fused": round(fused, 6), "boost_val": round(boost, 6),
+                    "recency": round(self._recency(row["valid_from"], as_of_date, boost=boost) if not has_expired else 1.0, 6),
+                    "penalty": round(penalty, 6),
                     "valid_from": row["valid_from"], "invalid_at": row["invalid_at"],
                 })
             results.sort(key=lambda item: (-item["score"], item["id"]))
@@ -493,7 +497,7 @@ class Index:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT id, abstract FROM memories WHERE invalid_at='' AND archived=0 ORDER BY name"
+                    "SELECT id, abstract FROM memories WHERE archived=0 AND deleted=0 ORDER BY id"
                 ).fetchall()
             finally:
                 conn.close()
