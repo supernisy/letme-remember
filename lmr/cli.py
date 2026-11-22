@@ -511,6 +511,7 @@ def cmd_batch_distill(args):
         # 写 trace（无 stored_memory_id，标记为 staged）
         idx = index.Index(paths, settings)
         idx.trace_write(trace_id, args.file, llm_model=llm_model,
+                        llm_temperature=0.0,
                         raw_candidate_json=_json.dumps(candidates[:3], ensure_ascii=False),
                         stored_memory_id="staging:%s" % out_path)
         return {"count": len(candidates), "written": str(out_path)}
