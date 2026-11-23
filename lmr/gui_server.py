@@ -31,6 +31,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse, unquote
 
 from . import config, frontmatter, schema
+from . import index
+from . import store as store_module
+from . import edit as edit_module
 
 HOST = "127.0.0.1"
 PORT = 8787
@@ -469,10 +472,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not query:
             self._send({"error": "missing query"}, 400)
             return
-        from . import index
         paths = _paths()
-        settings = config.load_settings(_data_dir())
-        # 临时覆写参数
+        settings = config.settings_for(_data_dir())
         for key in ("semantic_mix", "supersede_penalty", "expired_penalty",
                     "boost", "access_gain", "importance_link"):
             if key in body:
@@ -488,18 +489,16 @@ class _Handler(BaseHTTPRequestHandler):
         if not entry_ids:
             self._send({"error": "missing entry_ids"}, 400)
             return
-        from . import store
-        from . import edit as edit_module
         import tarfile
         paths = _paths()
-        settings = config.load_settings(_data_dir())
+        settings = config.settings_for(_data_dir())
         ts = datetime.now().strftime("%Y%m%dT%H%M%S")
         paths.backups.mkdir(parents=True, exist_ok=True)
         snapshot_path = paths.backups / ("batch-archive-%s.tar" % ts)
         with tarfile.open(str(snapshot_path), "w") as tar:
             for eid in entry_ids:
                 try:
-                    p = store._find_file(paths, eid)
+                    p = store_module._find_file(paths, eid)
                     tar.add(str(p), arcname=p.name)
                 except Exception:
                     pass
@@ -507,7 +506,7 @@ class _Handler(BaseHTTPRequestHandler):
         errors = []
         for eid in entry_ids:
             try:
-                store.archive(paths, settings, eid)
+                store_module.archive(paths, settings, eid)
                 ok += 1
             except Exception as exc:
                 errors.append({"id": eid, "error": str(exc)})
