@@ -398,17 +398,30 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        self._route("GET")
+
+    def do_POST(self):
+        self._route("POST")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def _route(self, method):
         try:
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
             params = parse_qs(parsed.query)
-            if path == "/api/overview":
+            if path == "/api/overview" and method == "GET":
                 self._send(_overview())
-            elif path == "/api/memories":
+            elif path == "/api/memories" and method == "GET":
                 self._send(_memories(params))
-            elif path == "/api/health":
+            elif path == "/api/health" and method == "GET":
                 self._send({"issues": _health_issues()})
-            elif path == "/api/status":
+            elif path == "/api/status" and method == "GET":
                 paths = _paths()
                 self._send({
                     "serve_state": _serve_status(),
@@ -417,26 +430,90 @@ class _Handler(BaseHTTPRequestHandler):
                     "data_dir": str(_data_dir()),
                     "files": _count_files(paths),
                 })
-            elif path == "/api/audit":
+            elif path == "/api/audit" and method == "GET":
                 n = int(params.get("n", ["50"])[0] or 50)
                 self._send({"items": _audit_recent(_paths(), n)})
-            elif path == "/api/arbitrate":
+            elif path == "/api/arbitrate" and method == "GET":
                 self._send(_arbitrate())
-            elif path.startswith("/api/memory/"):
+            elif path.startswith("/api/memory/") and method == "GET":
                 entry_id = path[len("/api/memory/"):]
                 detail = _memory_detail(entry_id)
                 if detail is None:
                     self._send({"error": "not found"}, 404)
                 else:
                     self._send(detail)
-            elif path in ("/", "/index.html"):
+            elif path in ("/", "/index.html") and method == "GET":
                 self._serve_html()
-            elif path.startswith("/assets/"):
+            elif path.startswith("/assets/") and method == "GET":
                 self._serve_static(path)
+            # ── 写操作（POST） ──
+            elif path == "/api/settings/preview" and method == "POST":
+                self._handle_preview()
+            elif path == "/api/batch/archive" and method == "POST":
+                self._handle_batch_archive()
             else:
-                self._send({"error": "unknown path"}, 404)
+                self._send({"error": "unknown path or method"}, 404)
         except Exception as e:  # noqa: BLE001
             self._send({"error": str(e)}, 500)
+
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length", 0))
+        if not length:
+            return {}
+        return json.loads(self.rfile.read(length))
+
+    def _handle_preview(self):
+        """用临时参数值跑 recall，不落盘。返回 Top-5 + 分值分解。"""
+        body = self._read_body()
+        query = body.get("query", "").strip()
+        if not query:
+            self._send({"error": "missing query"}, 400)
+            return
+        from . import index
+        paths = _paths()
+        settings = config.load_settings(_data_dir())
+        # 临时覆写参数
+        for key in ("semantic_mix", "supersede_penalty", "expired_penalty",
+                    "boost", "access_gain", "importance_link"):
+            if key in body:
+                settings[key] = float(body[key])
+        idx = index.Index(paths, settings)
+        hits = idx.recall(query, limit=5)
+        self._send({"query": query, "results": hits})
+
+    def _handle_batch_archive(self):
+        """批量归档：操作前 snapshot，逐条处理，返回成功/失败计数。"""
+        body = self._read_body()
+        entry_ids = body.get("entry_ids", [])
+        if not entry_ids:
+            self._send({"error": "missing entry_ids"}, 400)
+            return
+        from . import store
+        from . import edit as edit_module
+        import tarfile
+        paths = _paths()
+        settings = config.load_settings(_data_dir())
+        ts = datetime.now().strftime("%Y%m%dT%H%M%S")
+        paths.backups.mkdir(parents=True, exist_ok=True)
+        snapshot_path = paths.backups / ("batch-archive-%s.tar" % ts)
+        with tarfile.open(str(snapshot_path), "w") as tar:
+            for eid in entry_ids:
+                try:
+                    p = store._find_file(paths, eid)
+                    tar.add(str(p), arcname=p.name)
+                except Exception:
+                    pass
+        ok, fail = 0, 0
+        errors = []
+        for eid in entry_ids:
+            try:
+                store.archive(paths, settings, eid)
+                ok += 1
+            except Exception as exc:
+                errors.append({"id": eid, "error": str(exc)})
+                fail += 1
+        self._send({"archived": ok, "failed": fail, "errors": errors,
+                     "snapshot": str(snapshot_path)})
 
     # 前端静态文件：优先 dist/（Vite 构建产物），无 dist 时回退 gui-demo/（旧单文件）。
     def _frontend_root(self):

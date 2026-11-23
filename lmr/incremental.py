@@ -64,7 +64,12 @@ def distill_chunked(client, text: str, max_chars: int | None = None) -> dict:
             continue
         all_candidates.extend(cands)
     merged = _merge_by_name(all_candidates)
-    return {"chunks": len(chunks), "candidates": all_candidates, "merged": merged}
+    return {
+        "chunks": len(chunks),
+        "chunk_list": chunks,
+        "candidates": all_candidates,
+        "merged": merged,
+    }
 
 
 # ---------------------------------------------------------------------------

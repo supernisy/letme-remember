@@ -172,10 +172,6 @@ def _build_parser():
     archive = sub.add_parser("archive", parents=[common], help="把失效条目移入归档目录")
     archive.add_argument("entry_id")
 
-    purge = sub.add_parser("purge", parents=[common], help="真正删除一条错误/无效记忆（需审批，不可逆）")
-    purge.add_argument("entry_id")
-    purge.add_argument("--reason", default="", help="删除原因（写入审计）")
-
     edit_cmd = sub.add_parser("edit", parents=[common], help="进入编辑模式：修改记忆字段并预览效果")
     edit_cmd.add_argument("entry_id", help="记忆 ID")
 
@@ -563,11 +559,17 @@ def cmd_distill_chunk(args):
     # 写分块 trace
     tid = gitutil.now_iso().replace(":", "").replace("-", "") + "-chunk"
     llm_model = data_config.get("llm_model", "")
-    for i, chunk in enumerate(result.get("chunks", [])):
+    chunk_list = result.get("chunk_list", [])
+    for i, chunk in enumerate(chunk_list):
+        range_str = ""
+        if isinstance(chunk, dict):
+            s = chunk.get("start")
+            e = chunk.get("end")
+            range_str = ("%d-%d" % (s, e)) if (s is not None and e is not None) else ""
         for item in outcome.get("items", []):
             index.Index(paths, settings).trace_write(
                 "%s-%d" % (tid, i), args.file,
-                chunk_range=chunk.get("range", "chunk-%d" % i),
+                chunk_range=range_str,
                 llm_model=llm_model, stored_memory_id=item["id"])
     return output
 
@@ -672,12 +674,6 @@ def cmd_undo_batch(args):
 def cmd_archive(args):
     paths, settings = _paths(args)
     return store.archive(paths, settings, args.entry_id)
-
-
-def cmd_purge(args):
-    paths, settings = _paths(args)
-    print("purge 已不推荐，建议使用 soft-delete。确认物理删除？[y/N] 已自动拒绝，请用 soft-delete 或手动确认。", file=sys.stderr)
-    raise ValidationError("purge 已废弃，请使用 soft-delete 代替物理删除")
 
 
 def cmd_edit(args):
@@ -944,7 +940,6 @@ HANDLERS = {
     "undo": cmd_undo,
     "undo-batch": cmd_undo_batch,
     "archive": cmd_archive,
-    "purge": cmd_purge,
     "queue": cmd_queue,
     "setup": cmd_setup,
     "unarchive": cmd_unarchive,

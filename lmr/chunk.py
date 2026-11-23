@@ -101,9 +101,26 @@ def chunk_transcript(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> list[dict
 
     # 二次切分：合并后仍超限的块（罕见，单段超长）按空行/句边界再切。
     result: list[dict] = []
+    # 从原文本中按块内容定位 start/end 字符偏移。
+    search_from = 0
     for block in chunks:
+        block_start = text.find(block, search_from)
+        if block_start == -1:
+            block_start = search_from  # fallback
         for piece in _split_long_block(block, max_chars):
-            result.append({"index": len(result), "chars": len(piece), "text": piece})
+            # piece 在 block 内的相对偏移
+            inner_offset = block.find(piece)
+            inner_offset = inner_offset if inner_offset >= 0 else 0
+            start = block_start + inner_offset
+            end = start + len(piece)
+            result.append({
+                "index": len(result),
+                "chars": len(piece),
+                "text": piece,
+                "start": start,
+                "end": end,
+            })
+        search_from = block_start + len(block)
     return result
 
 
