@@ -8,6 +8,8 @@ const error = ref('')
 const recent = ref<TraceRecord[]>([])
 const total = ref(0)
 const topQueries = ref<{ id: string; count: number }[]>([])
+const storedCount = ref(0)
+const pendingCount = ref(0)
 
 onMounted(async () => {
   try {
@@ -15,6 +17,8 @@ onMounted(async () => {
     recent.value = res.recent
     total.value = res.trace_total
     topQueries.value = res.top_queries
+    storedCount.value = res.recent.filter(r => r.stored_memory_id).length
+    pendingCount.value = total.value - res.recent.filter(r => r.stored_memory_id).length
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -40,6 +44,13 @@ function shortFile(path: string) {
     <div v-if="loading" class="state">加载中…</div>
     <div v-else-if="error" class="state error" role="alert">{{ error }}</div>
     <template v-else>
+      <!-- 汇总卡片 -->
+      <div class="summary-row">
+        <div class="sum-card"><div class="sum-val">{{ total }}</div><div class="sum-lab">蒸馏总数</div></div>
+        <div class="sum-card ok"><div class="sum-val">{{ storedCount }}</div><div class="sum-lab">已入库</div></div>
+        <div class="sum-card warn"><div class="sum-val">{{ pendingCount }}</div><div class="sum-lab">待入库</div></div>
+        <div class="sum-card"><div class="sum-val">{{ topQueries.length }}</div><div class="sum-lab">热门查询</div></div>
+      </div>
       <section class="panel" v-if="topQueries.length">
         <h2 class="section-title">热门查询</h2>
         <div class="top-list">
@@ -112,4 +123,15 @@ function shortFile(path: string) {
 
 .state { padding: 24px; text-align: center; color: var(--content-muted); }
 .state.error { color: var(--danger); }
+
+.summary-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+.sum-card {
+  background: var(--surface-panel); border: 1px solid var(--border-base);
+  border-radius: var(--radius-md); padding: 14px 16px; text-align: center;
+  box-shadow: var(--shadow-panel);
+}
+.sum-card.ok { border-color: var(--success); }
+.sum-card.warn { border-color: var(--warning); }
+.sum-val { font-size: 24px; font-weight: 700; }
+.sum-lab { font-size: 12px; color: var(--content-secondary); margin-top: 2px; }
 </style>

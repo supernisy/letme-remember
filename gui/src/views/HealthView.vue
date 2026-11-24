@@ -80,6 +80,7 @@ onMounted(async () => {
     <div v-if="loading" class="state">加载中…</div>
     <div v-else-if="error" class="state error" role="alert">{{ error }}</div>
     <template v-else>
+      <div class="health-content">
       <div class="toolbar">
         <input
           v-model="search"
@@ -133,6 +134,7 @@ onMounted(async () => {
         <span>第 {{ page }} 页 · 共 {{ totalPages }} 页（{{ filtered.length }} 条）</span>
         <button :disabled="page >= totalPages" @click="page++">下一页</button>
       </div>
+    </div>
     </template>
   </div>
 </template>

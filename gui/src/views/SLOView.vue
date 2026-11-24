@@ -6,6 +6,7 @@ import type { SloMetrics } from '@/api/types'
 const loading = ref(true)
 const error = ref('')
 const data = ref<SloMetrics | null>(null)
+const expanded = ref<string | null>(null)
 
 onMounted(async () => {
   try {
@@ -43,27 +44,54 @@ function level(v: number | null) {
     <div v-else-if="error" class="state error" role="alert">{{ error }}</div>
     <template v-else-if="data">
       <div class="card-grid">
-        <div class="slo-card" :data-level="level(data.coverage)">
-          <div class="card-label">覆盖率</div>
+        <div class="slo-card" :data-level="level(data.coverage)" role="button" @click="expanded = expanded === 'coverage' ? null : 'coverage'">
+          <div class="card-label">覆盖率 ▾</div>
           <div class="card-val">{{ pct(data.coverage) }}</div>
           <div class="card-sub">记忆中有来源链的占比</div>
         </div>
-        <div class="slo-card" :data-level="level(data.freshness)">
-          <div class="card-label">新鲜度</div>
+        <div class="slo-card" :data-level="level(data.freshness)" role="button" @click="expanded = expanded === 'freshness' ? null : 'freshness'">
+          <div class="card-label">新鲜度 ▾</div>
           <div class="card-val">{{ pct(data.freshness) }}</div>
           <div class="card-sub">近 90 天更新过的占比</div>
         </div>
-        <div class="slo-card" :data-level="data.recent_access > 0 ? 'ok' : 'info'">
-          <div class="card-label">查询负载</div>
+        <div class="slo-card info-card" role="button" @click="expanded = expanded === 'access' ? null : 'access'">
+          <div class="card-label">查询负载 ▾</div>
           <div class="card-val">{{ data.recent_access }}</div>
           <div class="card-sub">近 7 天被查询的记忆数</div>
         </div>
-        <div class="slo-card" :data-level="level(data.distill_success_rate)">
-          <div class="card-label">蒸馏成功率</div>
+        <div class="slo-card info-card" role="button" @click="expanded = expanded === 'distill' ? null : 'distill'">
+          <div class="card-label">蒸馏成功率 ▾</div>
           <div class="card-val">{{ pct(data.distill_success_rate) }}</div>
           <div class="card-sub">{{ data.distill_stored }}/{{ data.distill_total }} 条已入库</div>
         </div>
       </div>
+
+      <!-- 下钻详情 -->
+      <section v-if="expanded" class="panel detail-panel">
+        <template v-if="expanded === 'coverage'">
+          <h3>覆盖率详情</h3>
+          <p>总记忆 {{ data.total }} 条，其中 {{ Math.round(data.coverage * data.total) }} 条含来源链（provenance）。</p>
+          <p>覆盖率 = 有来源链条目数 / 总活跃条目数 = {{ pct(data.coverage) }}</p>
+          <p class="detail-note">来源链缺失的条目可能来自蒸馏未完整写入、人工录入无记录、或旧版导入缺字段。建议在记忆体检页面筛选「缺来源」问题逐条补全。</p>
+        </template>
+        <template v-else-if="expanded === 'freshness'">
+          <h3>新鲜度详情</h3>
+          <p>总记忆 {{ data.total }} 条，其中 {{ Math.round(data.freshness * data.total) }} 条在近 90 天内被创建或更新过。</p>
+          <p>新鲜度 = 近 90 天内更新条目数 / 总活跃条目数 = {{ pct(data.freshness) }}</p>
+          <p class="detail-note">低于 60% 意味超过 40% 的记忆超过 90 天未更新，可能产生过期信息风险。建议定期蒸馏最新对话以补充新鲜记忆。</p>
+        </template>
+        <template v-else-if="expanded === 'access'">
+          <h3>查询负载详情</h3>
+          <p>近 7 天内共有 {{ data.recent_access }} 条记忆被检索召回过。</p>
+          <p>此指标反映记忆库的实际使用频率。持续为零可能意味检索策略需调整或记忆内容与当前需求脱节。</p>
+        </template>
+        <template v-else-if="expanded === 'distill'">
+          <h3>蒸馏成功率详情</h3>
+          <p>共 {{ data.distill_total }} 条蒸馏记录，其中 {{ data.distill_stored }} 条已关联到入库记忆，{{ data.distill_total - data.distill_stored }} 条待入库。</p>
+          <p>蒸馏成功率 = 已入库蒸馏数 / 蒸馏总数 = {{ pct(data.distill_success_rate) }}</p>
+          <p class="detail-note">待入库的蒸馏记录通常是 hook 产出的 staging 候选——尚未经过人工审批或自动入库流程。可在蒸馏溯源页面查看具体记录。</p>
+        </template>
+      </section>
 
       <section class="panel">
         <h2 class="section-title">分级告警</h2>
@@ -107,7 +135,10 @@ function level(v: number | null) {
   border-radius: var(--radius-md);
   padding: 18px 20px;
   box-shadow: var(--shadow-panel);
+  cursor: pointer;
+  transition: transform 0.15s;
 }
+.slo-card:hover { transform: translateY(-2px); }
 .slo-card[data-level='ok'] { border-color: var(--success); }
 .slo-card[data-level='warn'] { border-color: var(--warning); }
 .slo-card[data-level='crit'] { border-color: var(--danger); }
@@ -146,6 +177,11 @@ function level(v: number | null) {
 
 .state { padding: 40px; text-align: center; color: var(--content-muted); font-size: 14px; }
 .state.error { color: var(--danger); }
+
+.detail-panel { margin-top: 16px; }
+.detail-panel h3 { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+.detail-panel p { font-size: 13px; color: var(--content-secondary); line-height: 1.8; }
+.detail-note { color: var(--content-muted); font-style: italic; margin-top: 8px; }
 
 @media (max-width: 720px) {
   .card-grid { grid-template-columns: repeat(2, 1fr); }
