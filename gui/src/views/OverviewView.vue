@@ -3,6 +3,10 @@ import { ref, computed, onMounted } from 'vue'
 import { fetchOverview } from '@/api'
 import type { Overview } from '@/api/types'
 
+const emit = defineEmits<{
+  (e: 'drill-down', payload: { type?: string; sup?: boolean }): void
+}>()
+
 const loading = ref(true)
 const error = ref('')
 const data = ref<Overview | null>(null)
@@ -58,9 +62,9 @@ onMounted(async () => {
 
       <!-- 类型分布 -->
       <section class="panel">
-        <h2 class="section-title">记忆类型分布</h2>
+        <h2 class="section-title">记忆类型分布（点击下钻）</h2>
         <div class="type-grid">
-          <div v-for="(label, t) in typeLabels" :key="t" class="type-card">
+          <div v-for="(label, t) in typeLabels" :key="t" class="type-card drill" role="button" @click="emit('drill-down', { type: t })">
             <span class="tname">{{ label }}</span>
             <span class="tnum">{{ data.type_count[t] ?? 0 }}</span>
           </div>
@@ -69,9 +73,11 @@ onMounted(async () => {
 
       <!-- 数据状态 -->
       <section class="panel">
-        <h2 class="section-title">数据状态</h2>
+        <h2 class="section-title">数据状态（点击下钻）</h2>
         <div class="kv-list">
-          <div class="kv"><span>已被取代</span><span>{{ data.superseded }} 条</span></div>
+          <div class="kv drill" role="button" @click="emit('drill-down', { sup: true })">
+            <span>已被取代</span><span>{{ data.superseded }} 条</span>
+          </div>
           <div class="kv"><span>含来源链</span><span>{{ data.has_provenance }} 条</span></div>
           <div class="kv"><span>含 boost 排序乘数</span><span>{{ data.has_boost }} 条</span></div>
         </div>
@@ -165,6 +171,12 @@ onMounted(async () => {
   padding: 12px;
   background: var(--surface-panel-2);
   border-radius: var(--radius-sm);
+}
+.drill {
+  cursor: pointer;
+}
+.drill:hover {
+  background: var(--surface-hover);
 }
 .tname {
   color: var(--content-secondary);

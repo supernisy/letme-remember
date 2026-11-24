@@ -17,6 +17,18 @@ const nav = [
 ]
 
 const active = ref<ViewKey>('overview')
+
+// 三层下钻：总览点待办 → 跳到浏览页自动过滤
+const browseFilter = ref<{ q?: string; type?: string; sup?: boolean }>({})
+
+function onDrillDown(payload: { type?: string; sup?: boolean }) {
+  browseFilter.value = {
+    type: payload.type,
+    sup: payload.sup,
+    q: undefined,
+  }
+  active.value = 'browse'
+}
 </script>
 
 <template>
@@ -45,8 +57,11 @@ const active = ref<ViewKey>('overview')
     </aside>
 
     <main class="main" role="main">
-      <OverviewView v-if="active === 'overview'" />
-      <BrowseView v-else-if="active === 'browse'" />
+      <OverviewView v-if="active === 'overview'" @drill-down="onDrillDown" />
+      <BrowseView
+        v-else-if="active === 'browse'"
+        :drill-filter="browseFilter"
+      />
       <HealthView v-else-if="active === 'health'" />
       <SettingsView v-else-if="active === 'settings'" />
       <StatusView v-else-if="active === 'status'" />

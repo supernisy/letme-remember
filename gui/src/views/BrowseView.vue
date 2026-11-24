@@ -3,6 +3,10 @@ import { ref, watch, onMounted } from 'vue'
 import { fetchMemories, fetchMemoryDetail } from '@/api'
 import type { Memory, MemoryDetail } from '@/api/types'
 
+const props = defineProps<{
+  drillFilter?: { q?: string; type?: string; sup?: boolean }
+}>()
+
 const loading = ref(true)
 const error = ref('')
 const items = ref<Memory[]>([])
@@ -60,6 +64,13 @@ watch([q, typeFilter, supFilter], () => {
   load()
 })
 watch(page, load)
+// drill-filter 变化时自动应用过滤条件
+watch(() => props.drillFilter, (filter) => {
+  if (filter) {
+    if (filter.type) typeFilter.value = filter.type
+    if (filter.sup) supFilter.value = filter.sup
+  }
+}, { deep: true })
 onMounted(load)
 </script>
 
