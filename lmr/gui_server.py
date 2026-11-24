@@ -383,6 +383,67 @@ def _arbitrate():
     }
 
 
+def _slo():
+    """SLO 四维指标：覆盖率 / 新鲜度 / 查询延迟 / 蒸馏成功率。"""
+    paths = _paths()
+    conn = _connect(paths.db)
+    try:
+        total = conn.execute("SELECT COUNT(*) AS n FROM memories WHERE deleted=0").fetchone()["n"]
+        # 覆盖率 = 有 provenance 的条目占比
+        with_prov = conn.execute(
+            "SELECT COUNT(*) AS n FROM memories WHERE provenance IS NOT NULL AND provenance!='' AND deleted=0"
+        ).fetchone()["n"]
+        coverage = round(with_prov / max(total, 1), 4)
+        # 新鲜度 = 近 90 天内创建或更新的条目占比
+        fresh = conn.execute(
+            "SELECT COUNT(*) AS n FROM memories WHERE (updated >= date('now','-90 days') "
+            "OR created >= date('now','-90 days')) AND deleted=0"
+        ).fetchone()["n"]
+        freshness = round(fresh / max(total, 1), 4)
+        # 查询负载：近 7 天被访问的记忆数
+        recent_access = conn.execute(
+            "SELECT COUNT(*) AS n FROM access WHERE last_at >= date('now','-7 days')"
+        ).fetchone()["n"]
+        # 蒸馏成功率：trace 表中已关联记忆的记录占比
+        trace_total = conn.execute("SELECT COUNT(*) AS n FROM trace").fetchone()["n"]
+        trace_stored = conn.execute(
+            "SELECT COUNT(*) AS n FROM trace WHERE stored_memory_id IS NOT NULL AND stored_memory_id!=''"
+        ).fetchone()["n"]
+        distill_rate = round(trace_stored / max(trace_total, 1), 4) if trace_total > 0 else None
+    finally:
+        conn.close()
+    return {
+        "total": total,
+        "coverage": coverage,
+        "freshness": freshness,
+        "recent_access": recent_access,
+        "distill_success_rate": distill_rate,
+        "distill_total": trace_total,
+        "distill_stored": trace_stored,
+    }
+
+
+def _trace(limit=10, days=30):
+    """蒸馏溯源 + 热门查询 Top-N。"""
+    paths = _paths()
+    conn = _connect(paths.db)
+    try:
+        recent = conn.execute(
+            "SELECT * FROM trace ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        top = conn.execute(
+            "SELECT id, count FROM access WHERE last_at >= date('now',?) "
+            "ORDER BY count DESC LIMIT ?", ("-%d days" % days, limit)
+        ).fetchall()
+        trace_count = conn.execute("SELECT COUNT(*) AS n FROM trace").fetchone()["n"]
+    finally:
+        conn.close()
+    return {
+        "trace_total": trace_count,
+        "recent": [dict(r) for r in recent],
+        "top_queries": [dict(r) for r in top],
+    }
+
 
 # ---------------------------------------------------------------------------
 # HTTP 处理
@@ -456,6 +517,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._handle_batch_archive()
             elif path == "/api/settings/save" and method == "POST":
                 self._handle_save_settings()
+            elif path == "/api/slo" and method == "GET":
+                self._send(_slo())
+            elif path == "/api/trace" and method == "GET":
+                limit = int(params.get("limit", ["10"])[0] or 10)
+                days = int(params.get("days", ["30"])[0] or 30)
+                self._send(_trace(limit, days))
             else:
                 self._send({"error": "unknown path or method"}, 404)
         except Exception as e:  # noqa: BLE001

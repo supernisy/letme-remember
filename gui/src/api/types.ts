@@ -108,3 +108,32 @@ export interface BatchArchiveResponse {
   errors: { id: string; error: string }[]
   snapshot: string
 }
+
+/** SLO 指标（/api/slo） */
+export interface SloMetrics {
+  total: number
+  coverage: number
+  freshness: number
+  recent_access: number
+  distill_success_rate: number | null
+  distill_total: number
+  distill_stored: number
+}
+
+/** Trace 记录（/api/trace） */
+export interface TraceRecord {
+  trace_id: string
+  source_file: string
+  chunk_range: string | null
+  llm_model: string | null
+  llm_temperature: number | null
+  stored_memory_id: string | null
+  created_at: string
+}
+
+/** Trace 响应 */
+export interface TraceResponse {
+  trace_total: number
+  recent: TraceRecord[]
+  top_queries: { id: string; count: number }[]
+}

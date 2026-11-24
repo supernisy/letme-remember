@@ -28,6 +28,16 @@ const router = createRouter({
       name: 'status',
       component: () => import('@/views/StatusView.vue'),
     },
+    {
+      path: '/slo',
+      name: 'slo',
+      component: () => import('@/views/SLOView.vue'),
+    },
+    {
+      path: '/trace',
+      name: 'trace',
+      component: () => import('@/views/TraceView.vue'),
+    },
   ],
 })
 

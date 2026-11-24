@@ -6,8 +6,10 @@ const route = useRoute()
 
 const nav = [
   { path: '/', label: '总览' },
+  { path: '/slo', label: 'SLO 指标' },
   { path: '/browse', label: '记忆浏览' },
   { path: '/health', label: '记忆体检' },
+  { path: '/trace', label: '蒸馏溯源' },
   { path: '/settings', label: '参数调试' },
   { path: '/status', label: '系统状态' },
 ]
