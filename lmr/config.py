@@ -40,6 +40,9 @@ DEFAULT_SETTINGS = {
     "keep_score_map": {1: 0.2, 2: 0.5, 3: 1.0, 4: 2.0, 5: 3.0},
     # 检索回馈上调系数：boost_effective = boost_base × (1 + access_gain × log(1+count))
     "access_gain": 0.2,
+    # applicability 维度加权（方向①）：查询词命中 audience/scenario 时上浮分数
+    "app_audience_bonus": 1.15,
+    "app_scenario_bonus": 1.10,
     # 重要度↔新鲜度联动强度（0=关闭联动，回到固定半衰期）
     "importance_link": 0.5,
     # 联动时的 boost 归一化基准（boost == boost_norm 时不拉伸半衰期）

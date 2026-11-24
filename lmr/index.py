@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS memories (
   created TEXT, updated TEXT, valid_from TEXT, invalid_at TEXT,
   superseded_by TEXT, author TEXT, host TEXT, provenance TEXT,
   applicability TEXT,
+  app_audience TEXT, app_scenario TEXT, app_time TEXT, app_precondition TEXT,
   body TEXT, seg TEXT, archived INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
@@ -86,7 +87,8 @@ class Index:
         conn.executescript(SCHEMA_SQL)
         # 表结构迁移：旧库的 memories 表缺 host/applicability 列时重建。
         cols = [r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()]
-        if "host" not in cols or "applicability" not in cols or "deleted" not in cols:
+        if ("host" not in cols or "applicability" not in cols
+            or "deleted" not in cols or "app_audience" not in cols):
             conn.execute("DROP TABLE memories")
             conn.execute("DROP TABLE IF EXISTS fts")
             conn.execute("DROP TABLE IF EXISTS vec")
@@ -184,7 +186,7 @@ class Index:
         stats = {"added": 0, "updated": 0, "skipped": 0, "removed": 0}
         try:
             # schema 版本：memories 表新增 host/applicability 列后，旧库缺列需重建。
-            schema_ver = "3"  # v3：加 host + applicability
+            schema_ver = "4"  # v4：加 applicability 四槽列（方向①）
             if force or self._meta(conn, "schema_version") != schema_ver:
                 conn.execute("DELETE FROM fts")
                 conn.execute("DELETE FROM memories")
@@ -212,12 +214,18 @@ class Index:
                 applicability_json = json.dumps(
                     frontmatter.meta_to_applicability(meta), ensure_ascii=False
                 )
+                app_parsed = json.loads(applicability_json) if applicability_json else {}
                 values = (
                     entry_id, str(path), digest, meta["name"], meta["abstract"], meta["type"],
                     float(meta["boost"] or 1.0), meta["created"], meta["updated"],
                     meta["valid_from"], meta["invalid_at"], meta["superseded_by"],
                     meta["author"], meta["host"], "|".join(meta["provenance"]),
-                    applicability_json, body, seg,
+                    applicability_json,
+                    (app_parsed.get("audience") or "").strip(),
+                    (app_parsed.get("scenario") or "").strip(),
+                    (app_parsed.get("time") or "").strip(),
+                    (app_parsed.get("precondition") or "").strip(),
+                    body, seg,
                     1 if path.parent == self.paths.archive else 0,
                     1 if meta.get("deleted") in ("true", "1") else 0,
                 )
@@ -226,7 +234,9 @@ class Index:
                     conn.execute(
                         "UPDATE memories SET path=?, hash=?, name=?, abstract=?, type=?, boost=?, "
                         "created=?, updated=?, valid_from=?, invalid_at=?, superseded_by=?, "
-                        "author=?, host=?, provenance=?, applicability=?, body=?, seg=?, archived=?, deleted=? WHERE rowid=?",
+                        "author=?, host=?, provenance=?, applicability=?, "
+                        "app_audience=?, app_scenario=?, app_time=?, app_precondition=?, "
+                        "body=?, seg=?, archived=?, deleted=? WHERE rowid=?",
                         values[1:] + (rowid,),
                     )
                     stats["updated"] += 1
@@ -234,7 +244,8 @@ class Index:
                     cursor = conn.execute(
                         "INSERT INTO memories(id, path, hash, name, abstract, type, boost, "
                         "created, updated, valid_from, invalid_at, superseded_by, author, host, "
-                        "provenance, applicability, body, seg, archived, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "provenance, applicability, app_audience, app_scenario, app_time, app_precondition, "
+                        "body, seg, archived, deleted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         values,
                     )
                     rowid = cursor.lastrowid
@@ -356,6 +367,17 @@ class Index:
                 sem = semantic.get(rowid, 0.0)
                 sw = float(self.settings.get("semantic_mix", 0.5))
                 fused = (1.0 - sw) * rel + sw * (0.5 + 0.5 * sem)
+                # ── 方向①：applicability 维度加权 ──
+                # 若查询词与 applicability 四槽（audience/scenario）的任一值匹配，加权上浮。
+                app_bonus = 1.0
+                app_fields = {
+                    "app_audience": float(self.settings.get("app_audience_bonus", 1.15)),
+                    "app_scenario": float(self.settings.get("app_scenario_bonus", 1.10)),
+                }
+                for col, bonus in app_fields.items():
+                    val = row[col]
+                    if val and val.lower() in query.lower():
+                        app_bonus += (bonus - 1.0)
                 # 被取代条目（带 superseded_by）降权，但不排除；幅度由配置控制。
                 penalty = 1.0
                 if row["superseded_by"]:
@@ -368,9 +390,9 @@ class Index:
                 base_boost = float(row["boost"])
                 boost = self._boost_effective(base_boost, access_counts.get(row["id"], 0))
                 if has_expired:
-                    score = fused * boost * penalty
+                    score = fused * boost * penalty * app_bonus
                 else:
-                    score = fused * boost * self._recency(row["valid_from"], as_of_date, boost=boost) * penalty
+                    score = fused * boost * self._recency(row["valid_from"], as_of_date, boost=boost) * penalty * app_bonus
                 results.append({
                     "id": row["id"], "abstract": row["abstract"], "type": row["type"],
                     "score": round(score, 6), "path": row["path"],

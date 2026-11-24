@@ -82,6 +82,7 @@ onMounted(() => {
       <span class="readonly">当前只读 · 写/编辑待开放</span>
     </header>
 
+    <div class="browse-content">
     <div class="toolbar">
       <input
         v-model="q"
@@ -122,6 +123,7 @@ onMounted(() => {
       <button :disabled="page >= Math.ceil(total / pageSize)" @click="page++">下一页</button>
     </div>
 
+    </div>
     <!-- 详情抽屉 -->
     <div v-if="detail || detailLoading" class="drawer-mask" @click.self="detail = null">
       <aside class="drawer" role="dialog" aria-label="记忆详情">
@@ -181,7 +183,6 @@ onMounted(() => {
   align-items: center;
   margin-bottom: 16px;
   flex-wrap: wrap;
-  max-width: 100%;
 }
 .search {
   flex: 1;

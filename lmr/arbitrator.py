@@ -13,10 +13,11 @@ from __future__ import annotations
 
 from . import frontmatter, index, schema
 
-# 三结局。
+# 三结局 + 合并（方向①）。
 REPLACEMENT = "replacement"
 PARALLEL = "parallel"
 UNDATED = "undated"
+MERGE = "merge"
 
 # 来源信任两档：显式用户陈述 > 模型推断。仅作 tie-breaker。
 TRUST_EXPLICIT = "explicit"
@@ -152,56 +153,108 @@ def _newer(a: dict, b: dict):
 
 
 def adjudicate_pair(a: dict, b: dict, trust_a=None, trust_b=None, confidence=None):
-    """对两条「疑似冲突」条目做三结局裁决。
+    """对两条「疑似冲突」条目做四结局裁决 + 打分排序。
 
-    返回 dict：{verdict, reason, supersede_old, superseded_by, confidence}
-    - verdict: replacement / parallel / undated
-    - 只有 replacement 且能定新旧时，给出 supersede_old（旧条目 id）+ superseded_by（新条目 id）。
+    返回 dict：{verdict, reason, supersede_old, superseded_by, confidence,
+                 host_trust_scores, delta_summary}
+    - verdict: replacement / parallel / undated / merge
+    - 只有 replacement 给出 supersede_old + superseded_by
+    - merge 不打 superseded_by，返回适用条件合并后的新 applicability
 
     规则：
-      条件不同 → parallel（并存，非冲突）
-      条件重叠 + 结论需判矛盾：这里脚本只能靠「同主题 + 有日期」近似，
-        有日期可定新旧 → replacement（静默）；
-        无日期 → undated（交人）；
-        粒度不同/疑似 → undated（交人，脚本不硬判语义矛盾）。
-    置信度 < CONFIDENCE_FLOOR → 一律 undated（上浮交人）。
+      条件不同 → parallel
+      条件重叠 + 同维度覆盖 → replacement（有日期可定先后）
+      条件重叠 + 不同维度 → merge（不打 superseded_by，平行存活）
+      粒度不同/疑似 → undated
     """
     app_a = a.get("applicability") or {}
     app_b = b.get("applicability") or {}
     overlap, reason = overlap_check(app_a, app_b)
 
-    # 条件不同 → 并存。
+    # 条件不同 → 并存（可能是不同维度的独立记忆）。
     if overlap == "different":
-        return {"verdict": PARALLEL, "reason": reason, "supersede_old": None, "superseded_by": None, "confidence": 1.0}
+        return {"verdict": PARALLEL, "reason": reason, "supersede_old": None, "superseded_by": None,
+                "confidence": 1.0, "host_trust_scores": {}, "delta_summary": ""}
 
-    # 疑似（粒度不同/extra 对不齐）→ 交人，不硬判。
+    # 疑似 → 交人。
     if overlap == "suspect":
-        return {"verdict": UNDATED, "reason": reason, "supersede_old": None, "superseded_by": None, "confidence": 0.5}
+        return {"verdict": UNDATED, "reason": reason, "supersede_old": None, "superseded_by": None,
+                "confidence": 0.5, "host_trust_scores": {}, "delta_summary": ""}
 
-    # 条件重叠：需判断是否真矛盾。脚本只靠日期定先后（不做语义矛盾判断）。
-    # 两者都无日期 → 交人。
+    # 条件重叠：检查是「同维度覆盖」还是「不同维度补充」。
+    # 判定：如果两条结论的 abstract 都非空且关键词重叠程度低，很可能是不同维度。
+    abs_a = (a.get("abstract") or "").lower()
+    abs_b = (b.get("abstract") or "").lower()
+    words_a = set(abs_a.split())
+    words_b = set(abs_b.split())
+    dimension_overlap = 0.0
+    if words_a and words_b:
+        overlap_words = words_a & words_b
+        dimension_overlap = len(overlap_words) / max(len(words_a | words_b), 1)
+
+    host_trust = _host_trust_scores(a, b, trust_a, trust_b)
+
+    # 不同维度（同话题但角度不同）→ MERGE，不打 superseded_by。
+    if dimension_overlap > 0 and dimension_overlap < 0.3:
+        merged_app = _merge_applicability(app_a, app_b)
+        delta = "新条目补充了不同维度：%s" % (", ".join(words_b - words_a)[:60] or "细节差异")
+        return {"verdict": MERGE, "reason": "同主题不同维度，不取代——合并 applicability",
+                "supersede_old": None, "superseded_by": None,
+                "confidence": 0.8, "host_trust_scores": host_trust,
+                "delta_summary": delta, "merged_applicability": merged_app}
+
+    # 同维度覆盖：需要日期先后判定。
     if not _has_date(a) and not _has_date(b):
-        return {"verdict": UNDATED, "reason": "条件重叠但双方无日期可定先后", "supersede_old": None, "superseded_by": None, "confidence": 0.5}
+        return {"verdict": UNDATED, "reason": "条件重叠但双方无日期可定先后",
+                "supersede_old": None, "superseded_by": None,
+                "confidence": 0.5, "host_trust_scores": host_trust, "delta_summary": ""}
 
     newer_ab = _newer(a, b)
     if newer_ab is None:
-        # 一方有日期一方无 → 交人（无法确定先后）。
-        return {"verdict": UNDATED, "reason": "一方有日期一方无，无法定先后", "supersede_old": None, "superseded_by": None, "confidence": 0.5}
+        return {"verdict": UNDATED, "reason": "一方有日期一方无，无法定先后",
+                "supersede_old": None, "superseded_by": None,
+                "confidence": 0.5, "host_trust_scores": host_trust, "delta_summary": ""}
 
-    # 有明确新旧：脚本定「取代」，旧降权、不失效。
     old, new = (b, a) if newer_ab else (a, b)
     conf = confidence if confidence is not None else 0.85
     if conf < CONFIDENCE_FLOOR:
-        return {"verdict": UNDATED, "reason": "置信度低于 0.7，上浮交人", "supersede_old": None, "superseded_by": None, "confidence": conf}
+        return {"verdict": UNDATED, "reason": "置信度低于 0.7，上浮交人",
+                "supersede_old": None, "superseded_by": None,
+                "confidence": conf, "host_trust_scores": host_trust, "delta_summary": ""}
 
-    # tie-breaker：无日期可定时用来源信任；这里有日期，来源信任只作最终微调（不改变结局）。
     return {
         "verdict": REPLACEMENT,
         "reason": "条件重叠加日期可定先后（%s 新于 %s）" % (new["id"], old["id"]),
         "supersede_old": old["id"],
         "superseded_by": new["id"],
         "confidence": conf,
+        "host_trust_scores": host_trust,
+        "delta_summary": "",
     }
+
+
+def _host_trust_scores(a, b, trust_a=None, trust_b=None):
+    """计算两条目的宿主信任分（供排序辅助决策，不自动裁决）。"""
+    ta = trust_a or _host_trust(a.get("host") or "")
+    tb = trust_b or _host_trust(b.get("host") or "")
+    return {
+        a.get("id", "?"): {"host": a.get("host", "?"), "trust": ta, "score": 0 if ta == TRUST_EXPLICIT else 0.5},
+        b.get("id", "?"): {"host": b.get("host", "?"), "trust": tb, "score": 0 if tb == TRUST_EXPLICIT else 0.5},
+    }
+
+
+def _merge_applicability(a: dict, b: dict):
+    """合并两条 applicability：非空字段优先保留更具体的值，不冲突的字段取并集。"""
+    merged = dict(a)
+    for slot in schema.APPLICABILITY_SLOTS:
+        av = (a.get(slot) or "").strip()
+        bv = (b.get(slot) or "").strip()
+        if av and bv and av != bv:
+            # 不同：取更长、更具体的那一个
+            merged[slot] = av if len(av) >= len(bv) else bv
+        elif not av and bv:
+            merged[slot] = bv
+    return merged
 
 
 def scan(paths, settings, hosts=()):
