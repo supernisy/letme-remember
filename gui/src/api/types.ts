@@ -74,3 +74,37 @@ export interface HealthIssue {
   stale_days: number | null
   has_provenance: boolean
 }
+
+/** 参数预览请求体 */
+export interface PreviewRequest {
+  query: string
+  semantic_mix?: number
+  supersede_penalty?: number
+  expired_penalty?: number
+  boost?: number
+}
+
+/** 参数预览单条结果 */
+export interface PreviewResultItem {
+  id: string
+  abstract: string
+  score: number
+  fused?: number
+  boost_val?: number
+  recency?: number
+  penalty?: number
+}
+
+/** 参数预览响应 */
+export interface PreviewResponse {
+  query: string
+  results: PreviewResultItem[]
+}
+
+/** 批量归档响应 */
+export interface BatchArchiveResponse {
+  archived: number
+  failed: number
+  errors: { id: string; error: string }[]
+  snapshot: string
+}

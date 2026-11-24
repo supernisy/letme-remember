@@ -4,14 +4,16 @@ import OverviewView from './views/OverviewView.vue'
 import StatusView from './views/StatusView.vue'
 import BrowseView from './views/BrowseView.vue'
 import HealthView from './views/HealthView.vue'
+import SettingsView from './views/SettingsView.vue'
 
-type ViewKey = 'overview' | 'status' | 'browse' | 'health'
+type ViewKey = 'overview' | 'status' | 'browse' | 'health' | 'settings'
 
 const nav = [
   { key: 'overview' as ViewKey, label: '总览' },
-  { key: 'status' as ViewKey, label: '系统状态' },
   { key: 'browse' as ViewKey, label: '记忆浏览' },
   { key: 'health' as ViewKey, label: '记忆体检' },
+  { key: 'settings' as ViewKey, label: '参数调试' },
+  { key: 'status' as ViewKey, label: '系统状态' },
 ]
 
 const active = ref<ViewKey>('overview')
@@ -22,7 +24,7 @@ const active = ref<ViewKey>('overview')
     <aside class="sidebar">
       <div class="brand">
         letme-remember
-        <small>记忆控制台 · 当前只读</small>
+        <small>记忆控制台</small>
       </div>
       <nav class="nav" aria-label="主导航">
         <a
@@ -38,15 +40,16 @@ const active = ref<ViewKey>('overview')
         </a>
       </nav>
       <div class="sidebar-foot">
-        <span class="readonly">当前只读 · 写/编辑待开放</span>
+        <span class="status-tag">编辑模式已就绪 · 当前只读</span>
       </div>
     </aside>
 
     <main class="main" role="main">
       <OverviewView v-if="active === 'overview'" />
-      <StatusView v-else-if="active === 'status'" />
       <BrowseView v-else-if="active === 'browse'" />
       <HealthView v-else-if="active === 'health'" />
+      <SettingsView v-else-if="active === 'settings'" />
+      <StatusView v-else-if="active === 'status'" />
     </main>
   </div>
 </template>
@@ -110,7 +113,7 @@ const active = ref<ViewKey>('overview')
   margin-top: auto;
   padding: 16px 10px 0;
 }
-.readonly {
+.status-tag {
   font-size: 12px;
   color: var(--warning);
   border: 1px solid var(--border-base);

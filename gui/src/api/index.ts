@@ -1,11 +1,23 @@
-// letme-remember GUI API 层：封装后端 6 个只读 JSON API
+// letme-remember GUI API 层：封装后端读写 JSON API
 
-import type { MemoryDetail, MemoryList, Overview, Status, HealthIssue } from './types'
+import type { MemoryDetail, MemoryList, Overview, Status, HealthIssue, PreviewRequest, PreviewResponse, BatchArchiveResponse } from './types'
 
 const BASE = '' // 同源；dev 模式由 vite proxy 转发 /api
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE}${path}`)
+  if (!res.ok) {
+    throw new Error(`请求失败：${res.status} ${res.statusText}（${path}）`)
+  }
+  return res.json() as Promise<T>
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
   if (!res.ok) {
     throw new Error(`请求失败：${res.status} ${res.statusText}（${path}）`)
   }
@@ -43,4 +55,14 @@ export function fetchMemoryDetail(id: string): Promise<MemoryDetail> {
 
 export function fetchHealth(): Promise<{ issues: HealthIssue[] }> {
   return get<{ issues: HealthIssue[] }>('/api/health')
+}
+
+// ── 写操作 ──
+
+export function previewSettings(req: PreviewRequest): Promise<PreviewResponse> {
+  return post<PreviewResponse>('/api/settings/preview', req)
+}
+
+export function batchArchive(entry_ids: string[]): Promise<BatchArchiveResponse> {
+  return post<BatchArchiveResponse>('/api/batch/archive', { entry_ids })
 }
