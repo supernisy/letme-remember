@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchOverview } from '@/api'
 import type { Overview } from '@/api/types'
 
-const emit = defineEmits<{
-  (e: 'drill-down', payload: { type?: string; sup?: boolean }): void
-}>()
+const router = useRouter()
 
 const loading = ref(true)
 const error = ref('')
@@ -27,6 +26,13 @@ const verdict = computed(() => {
   }
   return { text: '健康', level: 'ok' }
 })
+
+function drillDown(params: { type?: string; sup?: boolean }) {
+  const query: Record<string, string> = {}
+  if (params.type) query.type = params.type
+  if (params.sup) query.sup = '1'
+  router.push({ path: '/browse', query })
+}
 
 onMounted(async () => {
   try {
@@ -64,7 +70,7 @@ onMounted(async () => {
       <section class="panel">
         <h2 class="section-title">记忆类型分布（点击下钻）</h2>
         <div class="type-grid">
-          <div v-for="(label, t) in typeLabels" :key="t" class="type-card drill" role="button" @click="emit('drill-down', { type: t })">
+          <div v-for="(label, t) in typeLabels" :key="t" class="type-card drill" role="button" @click="drillDown({ type: t })">
             <span class="tname">{{ label }}</span>
             <span class="tnum">{{ data.type_count[t] ?? 0 }}</span>
           </div>
@@ -75,7 +81,7 @@ onMounted(async () => {
       <section class="panel">
         <h2 class="section-title">数据状态（点击下钻）</h2>
         <div class="kv-list">
-          <div class="kv drill" role="button" @click="emit('drill-down', { sup: true })">
+          <div class="kv drill" role="button" @click="drillDown({ sup: true })">
             <span>已被取代</span><span>{{ data.superseded }} 条</span>
           </div>
           <div class="kv"><span>含来源链</span><span>{{ data.has_provenance }} 条</span></div>

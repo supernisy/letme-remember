@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { previewSettings } from '@/api'
+import { previewSettings, saveSettings } from '@/api'
 import type { PreviewResultItem } from '@/api/types'
 
 const params = ref({
@@ -13,6 +13,8 @@ const query = ref('')
 const loading = ref(false)
 const error = ref('')
 const results = ref<PreviewResultItem[]>([])
+const saving = ref(false)
+const saved = ref(false)
 
 let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -33,6 +35,26 @@ async function doPreview() {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
+  }
+}
+
+async function doSave() {
+  saving.value = true
+  error.value = ''
+  saved.value = false
+  try {
+    await saveSettings({
+      semantic_mix: params.value.semantic_mix,
+      supersede_penalty: params.value.supersede_penalty,
+      expired_penalty: params.value.expired_penalty,
+      boost: params.value.boost,
+    })
+    saved.value = true
+    setTimeout(() => { saved.value = false }, 2000)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -61,8 +83,11 @@ const fieldHints: Record<string, string> = {
     <header class="pagehead">
       <div>
         <h1>参数调试</h1>
-        <p class="sub">拖滑块实时看检索效果变化——参数不落盘，关闭页面恢复默认</p>
+        <p class="sub">拖滑块实时看检索效果变化，满意后保存到 config.json</p>
       </div>
+      <button class="save-btn" :disabled="saving" @click="doSave">
+        {{ saving ? '保存中…' : saved ? '已保存 ✓' : '保存配置' }}
+      </button>
     </header>
 
     <div class="layout">
@@ -124,9 +149,31 @@ const fieldHints: Record<string, string> = {
 </template>
 
 <style scoped>
-.pagehead { margin-bottom: 22px; }
+.pagehead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 22px;
+}
 .pagehead h1 { font-size: 19px; font-weight: 600; }
 .sub { color: var(--content-secondary); font-size: 13px; margin-top: 3px; }
+.save-btn {
+  background: var(--action-primary);
+  color: #fff;
+  border: none;
+  padding: 8px 18px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+.save-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.save-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
 
 .layout {
   display: grid;

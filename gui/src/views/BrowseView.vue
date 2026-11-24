@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { fetchMemories, fetchMemoryDetail } from '@/api'
 import type { Memory, MemoryDetail } from '@/api/types'
 
-const props = defineProps<{
-  drillFilter?: { q?: string; type?: string; sup?: boolean }
-}>()
+const route = useRoute()
 
 const loading = ref(true)
 const error = ref('')
@@ -64,14 +63,13 @@ watch([q, typeFilter, supFilter], () => {
   load()
 })
 watch(page, load)
-// drill-filter 变化时自动应用过滤条件
-watch(() => props.drillFilter, (filter) => {
-  if (filter) {
-    if (filter.type) typeFilter.value = filter.type
-    if (filter.sup) supFilter.value = filter.sup
-  }
-}, { deep: true })
-onMounted(load)
+onMounted(() => {
+  // 从 route query 恢复下钻过滤条件
+  const qp = route.query
+  if (qp.type) typeFilter.value = String(qp.type)
+  if (qp.sup === '1') supFilter.value = true
+  load()
+})
 </script>
 
 <template>
@@ -183,6 +181,7 @@ onMounted(load)
   align-items: center;
   margin-bottom: 16px;
   flex-wrap: wrap;
+  max-width: 100%;
 }
 .search {
   flex: 1;

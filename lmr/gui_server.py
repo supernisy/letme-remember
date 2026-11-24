@@ -454,6 +454,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._handle_preview()
             elif path == "/api/batch/archive" and method == "POST":
                 self._handle_batch_archive()
+            elif path == "/api/settings/save" and method == "POST":
+                self._handle_save_settings()
             else:
                 self._send({"error": "unknown path or method"}, 404)
         except Exception as e:  # noqa: BLE001
@@ -513,6 +515,27 @@ class _Handler(BaseHTTPRequestHandler):
                 fail += 1
         self._send({"archived": ok, "failed": fail, "errors": errors,
                      "snapshot": str(snapshot_path)})
+
+    def _handle_save_settings(self):
+        """保存检索参数到 data/config.json。"""
+        body = self._read_body()
+        allowed = ["semantic_mix", "supersede_penalty", "expired_penalty", "boost"]
+        updates = {}
+        for key in allowed:
+            if key in body:
+                updates[key] = float(body[key])
+        if not updates:
+            self._send({"error": "no valid settings keys provided"}, 400)
+            return
+        import json as _json
+        dd = _data_dir()
+        cfg_path = Path(dd) / "config.json"
+        cfg = {}
+        if cfg_path.is_file():
+            cfg = _json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg.update(updates)
+        cfg_path.write_text(_json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._send({"saved": updates, "path": str(cfg_path)})
 
     # 前端静态文件：优先 dist/（Vite 构建产物），无 dist 时回退 gui-demo/（旧单文件）。
     def _frontend_root(self):

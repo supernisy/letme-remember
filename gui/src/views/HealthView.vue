@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { fetchHealth } from '@/api'
 import type { HealthIssue } from '@/api/types'
 
 const loading = ref(true)
 const error = ref('')
-const issues = ref<HealthIssue[]>([])
+const allIssues = ref<HealthIssue[]>([])
+const search = ref('')
+const typeFilter = ref('')
+const flagFilter = ref('')
+const page = ref(1)
+const pageSize = 20
 
 const typeLabels: Record<string, string> = {
   semantic: '语义记忆',
@@ -25,10 +30,35 @@ const flagColors: Record<string, string> = {
   nosrc: 'var(--content-muted)',
 }
 
+const filtered = computed(() => {
+  let items = allIssues.value
+  if (search.value) {
+    const q = search.value.toLowerCase()
+    items = items.filter(i =>
+      i.name.toLowerCase().includes(q) ||
+      i.abstract.toLowerCase().includes(q)
+    )
+  }
+  if (typeFilter.value) {
+    items = items.filter(i => i.type === typeFilter.value)
+  }
+  if (flagFilter.value) {
+    items = items.filter(i => i.flags.includes(flagFilter.value))
+  }
+  return items
+})
+
+const paged = computed(() => {
+  const start = (page.value - 1) * pageSize
+  return filtered.value.slice(start, start + pageSize)
+})
+
+const totalPages = computed(() => Math.ceil(filtered.value.length / pageSize))
+
 onMounted(async () => {
   try {
     const res = await fetchHealth()
-    issues.value = res.issues
+    allIssues.value = res.issues
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -49,31 +79,61 @@ onMounted(async () => {
 
     <div v-if="loading" class="state">加载中…</div>
     <div v-else-if="error" class="state error" role="alert">{{ error }}</div>
-    <div v-else-if="!issues.length" class="state">无问题记忆，全部健康</div>
-    <ul v-else class="diag-list" aria-label="问题记忆列表">
-      <li v-for="iss in issues" :key="iss.id" class="diag">
-        <div class="dhead">
-          <span class="ttag">{{ typeLabels[iss.type] ?? iss.type }}</span>
-          <span class="dname">{{ iss.name }}</span>
-        </div>
-        <div class="flags">
-          <span
-            v-for="f in iss.flags"
-            :key="f"
-            class="flag"
-            :style="{ color: flagColors[f] ?? 'var(--content-secondary)', borderColor: flagColors[f] ?? 'var(--border-base)' }"
-          >
-            {{ flagLabels[f] ?? f }}
-          </span>
-        </div>
-        <p v-if="iss.abstract" class="dabs">{{ iss.abstract }}</p>
-        <div class="dmetrics">
-          <span>访问 {{ iss.access_count }} 次</span>
-          <span v-if="iss.stale_days != null">已存 {{ iss.stale_days }} 天</span>
-          <span>{{ iss.has_provenance ? '有来源' : '缺来源' }}</span>
-        </div>
-      </li>
-    </ul>
+    <template v-else>
+      <div class="toolbar">
+        <input
+          v-model="search"
+          type="search"
+          placeholder="搜索记忆名称或摘要…"
+          aria-label="搜索记忆"
+          class="search"
+        />
+        <select v-model="typeFilter" aria-label="按类型过滤" class="select">
+          <option value="">全部类型</option>
+          <option value="semantic">语义记忆</option>
+          <option value="episodic">情景记忆</option>
+          <option value="procedural">程序记忆</option>
+        </select>
+        <select v-model="flagFilter" aria-label="按问题过滤" class="select">
+          <option value="">全部问题</option>
+          <option value="conflict">冲突（已被取代）</option>
+          <option value="stale">过期</option>
+          <option value="nosrc">缺来源</option>
+        </select>
+      </div>
+
+      <div v-if="!paged.length" class="state">无匹配结果（共 {{ allIssues.length }} 条问题记忆）</div>
+      <ul v-else class="diag-list" aria-label="问题记忆列表">
+        <li v-for="iss in paged" :key="iss.id" class="diag">
+          <div class="dhead">
+            <span class="ttag">{{ typeLabels[iss.type] ?? iss.type }}</span>
+            <span class="dname">{{ iss.name }}</span>
+          </div>
+          <div class="flags">
+            <span
+              v-for="f in iss.flags"
+              :key="f"
+              class="flag"
+              :style="{ color: flagColors[f] ?? 'var(--content-secondary)', borderColor: flagColors[f] ?? 'var(--border-base)' }"
+            >
+              {{ flagLabels[f] ?? f }}
+            </span>
+          </div>
+          <p v-if="iss.abstract" class="dabs">{{ iss.abstract }}</p>
+          <div class="dmetrics">
+            <span>访问 {{ iss.access_count }} 次</span>
+            <span v-if="iss.stale_days != null">已存 {{ iss.stale_days }} 天</span>
+            <span>{{ iss.has_provenance ? '有来源' : '缺来源' }}</span>
+          </div>
+        </li>
+      </ul>
+
+      <div v-if="totalPages > 1" class="pager">
+        <button :disabled="page <= 1" @click="page--">上一页</button>
+        <span>第 {{ page }} 页 · 共 {{ totalPages }} 页（{{ filtered.length }} 条）</span>
+        <button :disabled="page >= totalPages" @click="page++">下一页</button>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -160,6 +220,55 @@ onMounted(async () => {
 }
 .state.error {
   color: var(--danger);
+}
+
+.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.search {
+  flex: 1;
+  min-width: 200px;
+  background: var(--surface-panel);
+  border: 1px solid var(--border-base);
+  color: var(--content-primary);
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.select {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-base);
+  color: var(--content-primary);
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--content-secondary);
+}
+.pager button {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-base);
+  color: var(--content-primary);
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 13px;
+}
+.pager button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 @media (max-width: 720px) {

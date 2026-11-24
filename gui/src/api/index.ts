@@ -66,3 +66,7 @@ export function previewSettings(req: PreviewRequest): Promise<PreviewResponse> {
 export function batchArchive(entry_ids: string[]): Promise<BatchArchiveResponse> {
   return post<BatchArchiveResponse>('/api/batch/archive', { entry_ids })
 }
+
+export function saveSettings(updates: Record<string, number>): Promise<{ saved: Record<string, number>; path: string }> {
+  return post<{ saved: Record<string, number>; path: string }>('/api/settings/save', updates)
+}

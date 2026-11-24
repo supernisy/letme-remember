@@ -1,33 +1,23 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import OverviewView from './views/OverviewView.vue'
-import StatusView from './views/StatusView.vue'
-import BrowseView from './views/BrowseView.vue'
-import HealthView from './views/HealthView.vue'
-import SettingsView from './views/SettingsView.vue'
+import { useRouter, useRoute } from 'vue-router'
 
-type ViewKey = 'overview' | 'status' | 'browse' | 'health' | 'settings'
+const router = useRouter()
+const route = useRoute()
 
 const nav = [
-  { key: 'overview' as ViewKey, label: '总览' },
-  { key: 'browse' as ViewKey, label: '记忆浏览' },
-  { key: 'health' as ViewKey, label: '记忆体检' },
-  { key: 'settings' as ViewKey, label: '参数调试' },
-  { key: 'status' as ViewKey, label: '系统状态' },
+  { path: '/', label: '总览' },
+  { path: '/browse', label: '记忆浏览' },
+  { path: '/health', label: '记忆体检' },
+  { path: '/settings', label: '参数调试' },
+  { path: '/status', label: '系统状态' },
 ]
 
-const active = ref<ViewKey>('overview')
+function isActive(p: string) {
+  return route.path === p
+}
 
-// 三层下钻：总览点待办 → 跳到浏览页自动过滤
-const browseFilter = ref<{ q?: string; type?: string; sup?: boolean }>({})
-
-function onDrillDown(payload: { type?: string; sup?: boolean }) {
-  browseFilter.value = {
-    type: payload.type,
-    sup: payload.sup,
-    q: undefined,
-  }
-  active.value = 'browse'
+function go(path: string) {
+  router.push(path)
 }
 </script>
 
@@ -41,12 +31,12 @@ function onDrillDown(payload: { type?: string; sup?: boolean }) {
       <nav class="nav" aria-label="主导航">
         <a
           v-for="item in nav"
-          :key="item.key"
+          :key="item.path"
           href="#"
-          :class="{ active: active === item.key }"
+          :class="{ active: isActive(item.path) }"
           role="tab"
-          :aria-selected="active === item.key"
-          @click.prevent="active = item.key"
+          :aria-selected="isActive(item.path)"
+          @click.prevent="go(item.path)"
         >
           {{ item.label }}
         </a>
@@ -57,14 +47,7 @@ function onDrillDown(payload: { type?: string; sup?: boolean }) {
     </aside>
 
     <main class="main" role="main">
-      <OverviewView v-if="active === 'overview'" @drill-down="onDrillDown" />
-      <BrowseView
-        v-else-if="active === 'browse'"
-        :drill-filter="browseFilter"
-      />
-      <HealthView v-else-if="active === 'health'" />
-      <SettingsView v-else-if="active === 'settings'" />
-      <StatusView v-else-if="active === 'status'" />
+      <router-view />
     </main>
   </div>
 </template>
