@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, reactive, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { fetchMemories, fetchMemoryDetail } from '@/api'
 import type { Memory, MemoryDetail } from '@/api/types'
@@ -19,6 +19,22 @@ const pageSize = 20
 
 const detail = ref<MemoryDetail | null>(null)
 const detailLoading = ref(false)
+
+// 已选条目 id：只存在前端内存，翻页/改过滤都不清空
+const selected = reactive(new Set<string>())
+
+function toggle(id: string) {
+  if (selected.has(id)) selected.delete(id)
+  else selected.add(id)
+}
+
+function selectPage() {
+  for (const m of items.value) selected.add(m.id)
+}
+
+function clearSelection() {
+  selected.clear()
+}
 
 const typeLabels: Record<string, string> = {
   semantic: '语义记忆',
@@ -101,6 +117,9 @@ onMounted(() => {
         <input v-model="supFilter" type="checkbox" />
         只看被取代
       </label>
+      <button class="btn" @click="selectPage">全选本页</button>
+      <button class="btn" :disabled="!selected.size" @click="clearSelection">取消全选</button>
+      <span v-if="selected.size" class="selcount">已选中 {{ selected.size }} 条</span>
     </div>
 
     <div v-if="loading" class="state">加载中…</div>
@@ -108,11 +127,20 @@ onMounted(() => {
     <div v-else-if="!items.length" class="state">无匹配记忆</div>
     <ul v-else class="mem-list" aria-label="记忆列表">
       <li v-for="m in items" :key="m.id" class="mem">
-        <button class="mem-main" @click="openDetail(m.id)">
-          <span class="ttag">{{ typeLabels[m.type] ?? m.type }}</span>
-          <span class="tname">{{ m.name || m.id }}</span>
-          <span class="mmeta">boost {{ m.boost }}</span>
-        </button>
+        <div class="mem-row">
+          <input
+            class="pick"
+            type="checkbox"
+            :checked="selected.has(m.id)"
+            :aria-label="`选择 记忆：${m.name || m.id}`"
+            @change="toggle(m.id)"
+          />
+          <button class="mem-main" @click="openDetail(m.id)">
+            <span class="ttag">{{ typeLabels[m.type] ?? m.type }}</span>
+            <span class="tname">{{ m.name || m.id }}</span>
+            <span class="mmeta">boost {{ m.boost }}</span>
+          </button>
+        </div>
         <p v-if="m.abstract" class="mabs">{{ m.abstract }}</p>
       </li>
     </ul>
@@ -210,6 +238,29 @@ onMounted(() => {
   color: var(--content-secondary);
   cursor: pointer;
 }
+.btn {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-base);
+  color: var(--content-primary);
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.selcount {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--action-primary);
+  white-space: nowrap;
+}
 
 .mem-list {
   list-style: none;
@@ -224,11 +275,24 @@ onMounted(() => {
   padding: 12px 16px;
   box-shadow: var(--shadow-panel);
 }
+.mem-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pick {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--action-primary);
+  cursor: pointer;
+}
 .mem-main {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   background: none;
   border: none;
   padding: 0;
@@ -252,6 +316,7 @@ onMounted(() => {
 }
 .mabs {
   margin-top: 6px;
+  padding-left: 25px;
   font-size: 13px;
   color: var(--content-secondary);
 }
