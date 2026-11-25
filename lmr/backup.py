@@ -17,6 +17,7 @@ import shutil
 import tarfile
 from pathlib import Path
 
+from . import crypto as crypto_module
 from . import gitutil
 from .errors import ValidationError
 
@@ -26,17 +27,11 @@ KEY_FILE = KEY_DIR / "backup.key"
 
 def _fernet():
     """加载 Fernet；加密库未装返回 None（触发优雅降级）。"""
-    try:
-        from cryptography.fernet import Fernet
-        return Fernet
-    except ImportError:
-        return None
+    return crypto_module.fernet_class()
 
 
 def _load_key():
-    if not KEY_FILE.is_file():
-        return None
-    return KEY_FILE.read_text(encoding="utf-8").strip()
+    return crypto_module.load_key(KEY_FILE)
 
 
 def _ensure_key():
@@ -48,23 +43,16 @@ def _ensure_key():
     if Fernet is None:
         return None
     key = Fernet.generate_key().decode("ascii")
-    KEY_DIR.mkdir(parents=True, exist_ok=True)
-    KEY_FILE.write_text(key + "\n", encoding="utf-8")
+    crypto_module.save_key(KEY_FILE, key)
     return key
 
 
 def _encrypt_bytes(data: bytes, key: str) -> bytes:
-    Fernet = _fernet()
-    if Fernet is None:
-        raise ValidationError("未安装加密库 cryptography，无法加密备份")
-    return Fernet(key.encode("ascii")).encrypt(data)
+    return crypto_module.encrypt_bytes(data, key, fernet_factory=_fernet)
 
 
 def _decrypt_bytes(data: bytes, key: str) -> bytes:
-    Fernet = _fernet()
-    if Fernet is None:
-        raise ValidationError("未安装加密库 cryptography，无法解密备份")
-    return Fernet(key.encode("ascii")).decrypt(data)
+    return crypto_module.decrypt_bytes(data, key, fernet_factory=_fernet)
 
 
 def _pack_store(paths) -> bytes:

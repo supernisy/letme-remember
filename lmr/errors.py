@@ -8,6 +8,9 @@ EXIT_OK = 0
 EXIT_VALIDATION = 2
 EXIT_NOT_FOUND = 3
 EXIT_INTERNAL = 4
+EXIT_CREDENTIAL = 5
+EXIT_INTEGRITY = 6
+EXIT_BLOCKED = 7
 
 
 class MemError(Exception):
@@ -32,3 +35,21 @@ class NotFoundError(MemError):
 
 class InternalError(MemError):
     exit_code = EXIT_INTERNAL
+
+
+class CredentialError(MemError):
+    """凭据类失败：钥匙错误、过期、已消耗、被锁定。"""
+
+    exit_code = EXIT_CREDENTIAL
+
+
+class IntegrityError(MemError):
+    """完整性类失败：指纹不一致、条目数对不上、密文被改动。"""
+
+    exit_code = EXIT_INTEGRITY
+
+
+class BlockedError(MemError):
+    """流程被人工确认环节阻断：存在未复核产物。"""
+
+    exit_code = EXIT_BLOCKED

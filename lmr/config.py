@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 
 ENV_DATA_DIR = "LMR_DATA_DIR"
+ENV_MIGRATION_DIR = "LMR_MIGRATION_DIR"
 ENV_DISABLE_TOKENIZER = "LMR_DISABLE_TOKENIZER"
 ENV_NO_NETWORK_PROBE = "LMR_NO_NETWORK_PROBE"
 ENV_DISABLE_EMBEDDING = "LMR_DISABLE_EMBEDDING"
@@ -89,6 +90,19 @@ def resolve_data_dir(explicit=None):
     return Path(str(raw)).expanduser().resolve()
 
 
+def resolve_migration_dir(data_dir):
+    """迁移产物目录：迁移包、钥匙台账、复核清单、恢复卡。
+
+    默认落在数据目录的上级（`<data-dir>/..` 下的 `migration/`），这样它天然
+    不在数据目录这个 git 仓库的跟踪范围内——包与密钥绝不能跟着记忆一起被提交。
+    需要放到别的磁盘时用 `LMR_MIGRATION_DIR` 覆盖。
+    """
+    override = os.environ.get(ENV_MIGRATION_DIR)
+    if override:
+        return Path(str(override)).expanduser().resolve()
+    return Path(data_dir).resolve().parent / "migration"
+
+
 def load_user_config():
     if not USER_CONFIG_PATH.is_file():
         return {}
@@ -143,12 +157,14 @@ class Paths:
         self.memory_md = self.root / "MEMORY.md"
         self.proposals = self.root / "proposals"
         self.staging = self.root / "staging"
+        self.attachments = self.root / "attachments"
         self.backups = self.staging / "backups"
         self.config = self.root / "config.json"
         self.audit = self.root / "audit.log"
 
     def all_dirs(self):
-        return [self.store, self.archive, self.index, self.proposals, self.staging]
+        return [self.store, self.archive, self.index, self.proposals, self.staging,
+                self.attachments]
 
     def memory_files(self):
         """活跃与归档条目都进索引；归档条目仍可按历史时点查到。"""

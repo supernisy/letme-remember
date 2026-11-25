@@ -20,6 +20,7 @@ from . import llm as llm_module
 from . import judgment
 from . import host as host_module
 from . import backup as backup_module
+from . import migrate_pack
 from . import incremental as incremental_module
 from .errors import EXIT_INTERNAL, EXIT_OK, EXIT_VALIDATION, MemError, NotFoundError, ValidationError
 
@@ -221,6 +222,32 @@ def _build_parser():
 
     key_verify_cmd = sub.add_parser("key-verify", parents=[common], help="校验抄写回来的密钥是否与本地一致")
     key_verify_cmd.add_argument("candidate", help="待校验的密钥字符串（可从分组格式去连字符粘贴）")
+
+    export_cmd = sub.add_parser("export", parents=[common], help="生成记忆迁移包（筛选后加密）")
+    export_cmd.add_argument("--profile", default="work", help="筛选档位（默认 work）")
+    export_cmd.add_argument("--rules", help="筛选规则文件（缺失时用默认规则）")
+    export_cmd.add_argument("--dry-run", action="store_true", help="只出报告，不生成包")
+    export_cmd.add_argument("--grant-ttl", type=float, default=72,
+                            help="一次性钥匙有效期（小时），0 表示不签发")
+    export_cmd.add_argument("--out", help="包输出路径（默认落在迁移产物目录）")
+    export_cmd.add_argument("--force", action="store_true", help="跳过抽取件人工复核阻断")
+    export_cmd.add_argument("--rotate", metavar="PACKAGE_ID", help="作废该包已签发钥匙后重新生成")
+    export_cmd.add_argument("--approved", help="边界条目确认清单（JSON 数组或 {\"approved\": [...]}）")
+
+    import_cmd = sub.add_parser("import", parents=[common], help="从迁移包导入记忆")
+    import_cmd.add_argument("package", nargs="?", default="", help="迁移包路径")
+    import_cmd.add_argument("--from", dest="package_path", help="迁移包路径（与位置参数等价）")
+    import_cmd.add_argument("--grant", help="一次性钥匙（短码）")
+    import_cmd.add_argument("--key", help="根密钥（长期凭据）")
+    import_cmd.add_argument("--inspect", action="store_true", help="只读包头，不需要凭据")
+    import_cmd.add_argument("--no-host", action="store_true", help="跳过宿主接入")
+    import_cmd.add_argument("--no-index", action="store_true", help="导入后不重建索引")
+    import_cmd.add_argument("--new-host", help="写入新机的宿主标识（默认 work-laptop）")
+    import_cmd.add_argument("--dry-run", action="store_true", help="只校验与试运行，不落盘")
+    import_cmd.add_argument("--force", action="store_true", help="同名条目覆盖")
+
+    key_backup_cmd = sub.add_parser("key-backup", parents=[common], help="输出密钥恢复卡（含指纹与包清单）")
+    key_backup_cmd.add_argument("--paper", action="store_true", help="输出可打印/手抄的纯文本")
 
     return root
 
@@ -894,6 +921,110 @@ def cmd_key_verify(args):
     return backup_module.verify_key(args.candidate)
 
 
+def _load_approved(path):
+    """读取边界条目确认清单；不存在返回空列表（全部边界条目都待确认）。"""
+    if not path:
+        return []
+    data = _json_file(path, (list, dict))
+    if isinstance(data, dict):
+        data = data.get("approved") or []
+    return [str(item) for item in data]
+
+
+def _format_export(report):
+    if report.get("dry_run"):
+        counts = report["plan"]["counts"]
+        refs = report["refs_counts"]
+        lines = [
+            "迁移计划（profile=%s）" % report["plan"].get("profile"),
+            "  记忆总数        %d" % counts["total"],
+            "  入包            %d" % counts["included"],
+            "  排除·求职类     %d" % counts["excluded_job"],
+            "  待确认·边界     %d" % counts["boundary_pending"],
+            "引用闭包：整篇带入 %d / 章节抽取 %d / 断链 %d" % (
+                refs.get("inline", 0), refs.get("excerpt", 0), refs.get("broken", 0)),
+            "待复核抽取件    %d 份" % len(report["attachments"]),
+            "（dry-run：未写任何文件）",
+        ]
+        return "\n".join(lines) + "\n"
+    lines = [
+        "迁移包已生成",
+        "  包路径        %s" % report["package"],
+        "  条目数        %d" % report["items"],
+        "  抽取件        %d" % report["attachments"],
+        "  体积          %.1f KB" % (report["bytes"] / 1024.0),
+    ]
+    if report.get("grant"):
+        lines.append("  一次性钥匙    %s" % report["grant"])
+        lines.append("  有效期至      %s" % report["grant_expiry"])
+    lines.append("  根密钥指纹    %s" % report["root_fingerprint"])
+    lines.append("提醒：包与根密钥必须分开存放；恢复卡用 key-backup 生成。")
+    return "\n".join(lines) + "\n"
+
+
+def _format_import(report):
+    if report.get("dry_run"):
+        return "试运行通过：将导入 %d 条记忆、%d 份附件（未落盘）\n" % (
+            report["entries"], report["attachments"])
+    lines = [
+        "导入完成",
+        "  包            %s" % report["package_id"],
+        "  记忆          %d 条" % report["imported"],
+        "  附件          %d 份" % report["attachments"],
+        "  宿主标识      %s" % report["new_host"],
+        "  索引          %s" % report["index"],
+        "  宿主接入      %s" % report["host"],
+    ]
+    if report.get("skipped"):
+        lines.append("  跳过          %d 个（同名已存在或机器相关配置）" % len(report["skipped"]))
+    if report.get("source_root"):
+        lines.append("  来源          %s" % report["source_root"])
+    return "\n".join(lines) + "\n"
+
+
+def cmd_export(args):
+    paths, _ = _paths(args)
+    ttl = args.grant_ttl if args.grant_ttl and args.grant_ttl > 0 else None
+    report = migrate_pack.run_export(
+        paths, profile=args.profile, rules_path=args.rules, dry_run=args.dry_run,
+        grant_ttl=ttl, out=args.out, force=args.force,
+        approved_ids=_load_approved(args.approved), rotate_from=args.rotate)
+    return _format_export(report)
+
+
+def cmd_import(args):
+    paths, _ = _paths(args, allow_missing=True)
+    if not Path(paths.root).is_dir():
+        paths = store.init_data_dir(Path(paths.root), sample=False)
+    package = args.package_path or args.package
+    if not package:
+        raise ValidationError("请指定迁移包路径：import --from <包>")
+    if args.inspect:
+        info = migrate_pack.inspect(package)
+        return "\n".join([
+            "迁移包信息（未解密）",
+            "  包标识        %s" % info.get("package_id"),
+            "  生成时间      %s" % info.get("created"),
+            "  条目数        %s" % info.get("items"),
+            "  明文体积      %s 字节" % info.get("bytes"),
+            "  内容指纹      %s" % info.get("payload_sha256"),
+            "  含一次性钥匙  %s" % ("是，有效至 %s" % info.get("grant_expiry")
+                                   if info.get("has_grant") else "否"),
+        ]) + "\n"
+    report = migrate_pack.run_import(
+        paths, package, grant=args.grant, root_key=args.key, new_host=args.new_host,
+        no_host=args.no_host, rebuild_index=not args.no_index,
+        dry_run=args.dry_run, force=args.force)
+    return _format_import(report)
+
+
+def cmd_key_backup(args):
+    paths, _ = _paths(args, allow_missing=True)
+    has_data = Path(paths.root).is_dir()
+    card = migrate_pack.recovery_card(paths if has_data else None, paper=args.paper)
+    return card if isinstance(card, str) else json.dumps(card, ensure_ascii=False, indent=2) + "\n"
+
+
 def cmd_serve(args):
     """常驻召回服务：离线加载模型后阻塞监听，空闲超时自退。"""
     from . import serve
@@ -954,6 +1085,9 @@ HANDLERS = {
     "restore": cmd_restore,
     "key-export": cmd_key_export,
     "key-verify": cmd_key_verify,
+    "export": cmd_export,
+    "import": cmd_import,
+    "key-backup": cmd_key_backup,
     "serve": cmd_serve,
     "serve-shutdown": cmd_serve_shutdown,
     "gui": cmd_gui,
