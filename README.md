@@ -38,6 +38,12 @@ pip install -r requirements.txt
 
 唯一运行时依赖是中文分词库（固定版本）。**降级**：未安装该依赖时自动切到内置分词 + 两字短词子串兜底，检索仍可返回结果，不会报错中断；也可设 `LMR_DISABLE_TOKENIZER=1` 主动验证降级路径。固定版本是硬要求——写入端与查询端若分词版本不一致，会出现「写进去却搜不到」，索引因此记录分词器版本并在变化时自动全量重建。
 
+数据、密钥与用户级配置默认都在 `~/.letme-remember/` 下。需要整体换一个家目录（演练换机、放到加密盘）时设 `LMR_HOME`：
+
+```bash
+LMR_HOME=/path/to/home mem doctor
+```
+
 ## 快速开始
 
 所有命令用 `python mem.py <命令>` 调用（下例简写为 `mem`）。
@@ -104,6 +110,40 @@ mem key-verify <密钥>  # 校验抄写回来的密钥是否一致
 ```
 
 **红线**：备份在本地加密，云端只存密文；密钥永不上云。**请把 `backup.key` 冗余存到第二物理位置**（纸面/密码管理器/U 盘）——密钥丢失则云端密文无法恢复。操作步骤见 `docs/key-redundancy.md`：先 `mem key-export --paper` 导出，存走后用 `mem key-verify` 验证抄写无误。加密依赖 `cryptography`（可选），未安装时 `backup`/`restore` 会明确提示未配置，不影响核心读写。
+
+## 换机迁移（v1.4）
+
+把筛选后的记忆装进一个加密包，在新机上解开即可用。包内自带 `SETUP.md`、`ENVIRONMENT.json` 与 `requirements.txt`，新机不需要旧机的对话也能落地。
+
+```bash
+# 旧机：出包 + 短码；再导一张根密钥恢复卡
+mem export --profile work --grant-ttl 72
+mem key-backup --paper
+
+# 新机：先看规模，再试运行，最后正式导入
+mem import --from <包> --inspect
+mem import --from <包> --grant XXXX-XXXX-XXXX --dry-run
+mem import --from <包> --grant XXXX-XXXX-XXXX
+mem doctor
+```
+
+短码 72 小时有效、只能用一次；长期自用改用根密钥（`--key <44 字符>`）。包与根密钥必须分开存放。完整流程、三层密钥结构与已知限制见 `docs/migration.md`。
+
+想在同一台机器上先把换机走一遍，用 `LMR_HOME` 隔离出一套「新机」：
+
+```bash
+LMR_HOME=/tmp/新机 mem import --from <包> --grant XXXX-XXXX-XXXX
+LMR_HOME=/tmp/新机 mem doctor
+```
+
+## 自检
+
+```bash
+mem doctor            # 人读：OK / WARN / FAIL 三级
+mem doctor --json     # 机器读：含 ok、counts、checks
+```
+
+只回答三个问题：读不读得了、写不写进、搬不搬走。根密钥缺失、分词降级、配置漂移只提醒不判死；有 `FAIL` 时退出码为 8。
 
 ## 一条记忆长什么样
 

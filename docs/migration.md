@@ -78,9 +78,17 @@ mem export --rotate <旧包ID>
 
 ## 五、包里有什么、没有什么
 
-**带**：工作类记忆、记忆正文引用到的干净原文（整篇）、高知识密度原文的知识章节（抽取件）、`MEMORY.md`、`audit.log`、`proposals/`。
+**带**：工作类记忆、记忆正文引用到的干净原文（整篇）、高知识密度原文的知识章节（抽取件）、`proposals/`，以及三份让包自解释的文件：
 
-**不带**：求职类记忆、`data/.git` 历史、`.index/` 索引、历史 `backup/*.enc`、`staging/`、`config.json`（机器相关，导入时跳过）。
+| 文件 | 内容 | 为什么在包里 |
+|---|---|---|
+| `SETUP.md` | 新机四步、短码与根密钥的区别、常见错误对照表 | 新机手边没有旧机的对话 |
+| `ENVIRONMENT.json` | 打包时的 Python、SQLite、分词器、加密库版本 | 新机照此对照装依赖，不靠猜 |
+| `requirements.txt` | 打包时的依赖清单快照 | 避免「新机缺库、装错版本」 |
+
+**不带**：求职类记忆、`data/.git` 历史、`.index/` 索引、历史 `backup/*.enc`、`staging/`、`MEMORY.md`（索引派生物，新机按新库重建）、`audit.log`（本机审计流，导入时只追加一条导入记录）。
+
+`config.json` 在包里带一份，但只保留**纯行为参数**（报告条数、注入预算、各类权重与惩罚因子）。`data_dir` 这类机器路径不带；服务接入（`llm_*`）与任何含 `key` / `token` / `secret` 字样的键整族排除——`llm_key` 就在默认设置表里，靠「排除已知敏感键」必然漏，所以用白名单。导入时只补新机缺失的键，不覆盖新机已有设置。
 
 包里有一个**明文头**，只有条目数、时间、体积与指纹，没有任何标题或摘要。所以上传前可以先看清自己传了什么：
 
@@ -107,9 +115,58 @@ mem import --inspect <包>      # 不需要任何钥匙
 
 ---
 
-## 七、已知限制
+## 七、新机落地四步
+
+新机上只需要包和一把钥匙。代码走 GitHub，记忆不跟着代码走。
+
+```bash
+# 1. 拿程序
+git clone https://ghfast.top/https://github.com/supernisy/letme-remember.git
+cd letme-remember
+pip install -r requirements.txt
+
+# 2. 先验包（不解密，只看条目数与生成时间）
+python mem.py import --from lmrpkg-xxx.lmrpkg --inspect
+
+# 3. 试运行 → 正式导入
+python mem.py import --from lmrpkg-xxx.lmrpkg --grant XXXX-XXXX-XXXX --dry-run
+python mem.py import --from lmrpkg-xxx.lmrpkg --grant XXXX-XXXX-XXXX
+
+# 4. 自检
+python mem.py doctor
+```
+
+`doctor` 的判据只有三条，对应三种「不能用」：
+
+| 检查 | 判死条件 | 为什么是死 |
+|---|---|---|
+| 数据目录 | 不存在或不可写 | 读不到、也存不进新记忆 |
+| 索引 | 文件缺失或无法读取 | 检索会返回空，看起来像「记忆丢了」 |
+| 运行环境 | Python < 3.11 | 代码跑不起来 |
+
+其余项只报警不判死：根密钥缺失（只影响导出与备份）、分词器降级、配置漂移、私有 git 缺失、断链未修。有 `[FAIL]` 时退出码为 8。
+
+导入完成后会自动重建索引、重建 `MEMORY.md`、在私有 git 里提交一条 `import:` 记录，并打印「下一步」三条命令。
+
+---
+
+## 八、同一台机器上演练换机
+
+`LMR_HOME` 把家目录整体搬走，数据、密钥、用户级配置一起隔离。用它可以在不动真实记忆的前提下把整个流程走一遍：
+
+```bash
+LMR_HOME=/tmp/新机 python mem.py import --from <包> --grant <短码>
+LMR_HOME=/tmp/新机 python mem.py doctor
+```
+
+`tests/e2e/test_new_machine_drill.py` 就是按这个方式跑的：旧机与新机各一套家目录，新机那侧全部走真实命令行。
+
+---
+
+## 九、已知限制
 
 - **宿主接入未实现**：`--no-host` 目前恒为默认行为，新机宿主确定后再补适配。
 - **断链不会自动修复**：正文一个字都不改，断链清单随包迁移，可用 `broken_refs` 查。
-- **`config.json` 不导入**：新机用自己的配置，避免把旧机设定带过去。
+- **`config.json` 只合并非机器相关项**：`data_dir` 永远用新机自己的路径。
 - **同名条目不覆盖**：默认跳过；确实要覆盖时加 `--force`。
+- **短码消耗记录在导入方本机**：台账不随包走，所以同一个包在另一台新机仍可用同一短码——短码的定位是防误用，不是防扩散。
