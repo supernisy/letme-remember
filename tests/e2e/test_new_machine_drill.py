@@ -111,6 +111,8 @@ class NewMachineDrillTest(unittest.TestCase):
         setup = files[migrate_pack.SETUP_NAME].decode("utf-8")
         self.assertIn("python mem.py doctor", setup)
         self.assertIn(str(pkg["header"]["items"]), setup)
+        # 包内说明必须指向双击脚本：它是新机的默认路径，说明里漏了等于让人手动敲
+        self.assertIn("switch-machine", setup)
         env_info = json.loads(files[migrate_pack.ENV_NAME].decode("utf-8"))
         self.assertEqual(env_info["format"], "lmr-env/1")
         self.assertTrue(env_info["python_min"])

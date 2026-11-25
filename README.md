@@ -115,6 +115,12 @@ mem key-verify <密钥>  # 校验抄写回来的密钥是否一致
 
 把筛选后的记忆装进一个加密包，在新机上解开即可用。包内自带 `SETUP.md`、`ENVIRONMENT.json` 与 `requirements.txt`，新机不需要旧机的对话也能落地。
 
+**最省事的路径**：把包放进仓库目录，双击 `scripts/switch-machine.cmd`（Windows）或 `scripts/switch-machine.command`（macOS），按提示输一次短码即可。脚本依次做：找 Python → 装依赖 → 体检包 → 试运行 → 导入 → 自检，任一步失败都停下且不改数据。
+
+两份操作文档：`docs/换机手册.md`（人看）· `docs/换机执行手册-AI版.md`（交给别的助手执行）。
+
+手动等价命令：
+
 ```bash
 # 旧机：出包 + 短码；再导一张根密钥恢复卡
 mem export --profile work --grant-ttl 72

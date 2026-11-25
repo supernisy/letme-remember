@@ -87,7 +87,19 @@ def render_setup(header: dict) -> str:
 生成时间：{created}
 包标识：{pkg_id}
 
-按下面四步做，不需要旧机器在场。
+两条路任选一条，都不需要旧机器在场。
+
+## 最省事：双击脚本（推荐）
+
+1. 拿到程序：`git clone {clone}`；或在 GitHub 页面点 `Code` → `Download ZIP` 解压。
+2. 把 `{pkg_id}.lmrpkg` 放进解压出来的文件夹，和 `README.md` 同级。
+3. **双击** `scripts/switch-machine.cmd`（Windows）或 `scripts/switch-machine.command`（macOS）。
+4. 按提示粘贴 12 位短码，回车。
+
+看到「完成，记忆已经可以用了」就结束了。脚本会依次做：找 Python → 装依赖 → 体检包 →
+试运行 → 正式导入 → 自检。任何一步失败都会停下并保留原状。
+
+下面是它内部做的事，手动等价，脚本不可用时照这个走。
 
 ## 0. 先确认手里有两样东西
 
@@ -142,7 +154,7 @@ python mem.py recall 任意关键词
 
 本包内有 **{broken}** 条记忆引用过库外原文。这些原文没有随包带走（原因见筛选档位），
 导入后引用点开是空的，但记忆本身完整。
-清单在包外的 `<包标识>-refs.json`，导入后也会落到迁移目录。
+清单在本包内的 `refs.json`，包外另有一份同名文件方便直接查看。
 
 ## 这个包不含什么
 

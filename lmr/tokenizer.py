@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 
@@ -32,6 +33,9 @@ def _load_jieba():
         return None
     try:
         import jieba  # noqa: F401  本地词典，无网络、无模型推理
+        # 首次加载会往 stderr 打「Building prefix dict」；对命令行用户是噪声，
+        # 也容易被误读成报错。只在真正出错时说话。
+        jieba.setLogLevel(logging.ERROR)
         _jieba_module = jieba
     except ImportError:
         _jieba_module = None
