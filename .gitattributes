@@ -1,0 +1,14 @@
+# 换行符由仓库说了算，不跟着各人 autocrlf 走。
+# .command 要在 macOS 上双击执行，带 CR 会直接 bad interpreter，必须 LF。
+*.command text eol=lf
+*.sh      text eol=lf
+*.py      text eol=lf
+
+# Windows 批处理与 .ps1 保持 CRLF，编辑器里也好看
+*.cmd     text eol=crlf
+*.bat     text eol=crlf
+*.ps1     text eol=crlf
+
+# 迁移包是二进制密文，任何转换都会破坏它
+*.lmrpkg  binary
+*.enc     binary
