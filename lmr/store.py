@@ -318,8 +318,8 @@ def soft_delete(paths, settings, entry_id, reason=""):
     path = _find_file(paths, entry_id)
     raw = path.read_text(encoding="utf-8")
     meta, body = frontmatter.parse(raw)
-    # 操作前自动备份
-    edit_module.snapshot(paths, entry_id, meta)
+    # 操作前自动备份（含正文）
+    edit_module.snapshot(paths, entry_id, meta, body)
     meta["deleted"] = "true"
     meta["updated"] = gitutil.now_iso()
     path.write_text(frontmatter.render(meta, body))

@@ -78,10 +78,34 @@ export interface HealthIssue {
 /** 参数预览请求体 */
 export interface PreviewRequest {
   query: string
+  injection_budget_bytes?: number
+  max_results?: number
+  recency_half_life_days?: number
   semantic_mix?: number
   supersede_penalty?: number
   expired_penalty?: number
-  boost?: number
+  access_gain?: number
+  importance_link?: number
+  boost_norm?: number
+  app_audience_bonus?: number
+  app_scenario_bonus?: number
+  llm_enabled?: boolean
+  llm_model?: string
+}
+
+/** 参数面板当前生效值 */
+export interface SettingsSnapshot {
+  injection_budget_bytes: number
+  max_results: number
+  recency_half_life_days: number
+  semantic_mix: number
+  supersede_penalty: number
+  expired_penalty: number
+  access_gain: number
+  importance_link: number
+  llm_enabled: boolean
+  llm_model: string
+  llm_key_set?: boolean
 }
 
 /** 参数预览单条结果 */

@@ -17,6 +17,12 @@ API：
   GET /api/audit         审计日志（最近 N 条）
   GET /api/health        问题记忆诊断（逐条健康指标）
   GET /api/arbitrate     冲突仲裁只读扫描（候选发现 + 三结局裁决，不写不落提案）
+  GET /api/slo           SLO 四维指标（覆盖率/新鲜度/查询负载/蒸馏成功率）
+  GET /api/trace         蒸馏溯源（近期记录 + 热门查询词）
+  GET /api/settings      当前生效参数（供参数调试页初始化）
+  GET /api/settings/preview?query=   参数预览（等价 POST 的只读形态）
+  POST /api/settings/preview         临时参数跑 recall，返回 Top-5 + 分值分解
+  POST /api/settings/save            参数落盘到 data/config.json
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -37,6 +44,82 @@ from . import edit as edit_module
 
 HOST = "127.0.0.1"
 PORT = 8787
+
+# 参数调试页可写参数：key → 类型。只有列在这里的 key 才允许写盘。
+SETTINGS_WRITABLE = {
+    "injection_budget_bytes": int,   # 注入预算上限（字节）
+    "max_results": int,              # 最大召回数
+    "recency_half_life_days": float, # 新鲜度半衰期（天）
+    "semantic_mix": float,           # 语义/关键词混合比
+    "supersede_penalty": float,      # 被取代降权系数
+    "expired_penalty": float,        # 过期降权系数
+    "access_gain": float,            # 访问热度增益
+    "importance_link": float,        # 重要度联动强度
+    "boost_norm": float,             # 联动时的排序乘数基准
+    "app_audience_bonus": float,     # 适用人群命中加成
+    "app_scenario_bonus": float,     # 适用场景命中加成
+    "llm_enabled": bool,             # 启用大模型蒸馏
+    "llm_model": str,                # 模型选择
+}
+
+# serve 端口探测结果缓存（TTL 秒）：避免每次总览刷新都等一次本地连接超时
+SERVE_CACHE_TTL = 3.0
+_serve_cache = {"at": 0.0, "state": None}
+
+
+def _coerce_setting(key, value):
+    """按 SETTINGS_WRITABLE 声明的类型转换；越界或不可转换抛 ValueError。"""
+    kind = SETTINGS_WRITABLE.get(key)
+    if kind is None:
+        raise ValueError("不可写参数: %s" % key)
+    if kind is bool:
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off", ""):
+            return False
+        raise ValueError("参数 %s 需要布尔值" % key)
+    if kind is str:
+        return str(value).strip()
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("参数 %s 需要数值" % key)
+    if kind is int:
+        return int(round(number))
+    return number
+
+
+def _apply_setting_overrides(settings, body):
+    """把请求里的参数覆盖到 settings 副本上，返回 (settings, 错误列表)。"""
+    errors = []
+    for key, value in (body or {}).items():
+        if key not in SETTINGS_WRITABLE:
+            continue
+        try:
+            settings[key] = _coerce_setting(key, value)
+        except ValueError as exc:
+            errors.append(str(exc))
+    # 下限保护：预算与召回数不能为 0/负数
+    if "injection_budget_bytes" in settings:
+        settings["injection_budget_bytes"] = max(256, int(settings["injection_budget_bytes"]))
+    if "max_results" in settings:
+        settings["max_results"] = max(1, int(settings["max_results"]))
+    for key in ("semantic_mix", "supersede_penalty", "expired_penalty",
+                "access_gain", "importance_link"):
+        if key in settings:
+            settings[key] = min(1.0, max(0.0, float(settings[key])))
+    return settings, errors
+
+
+def _settings_public():
+    """当前生效参数（掩码敏感字段），供前端初始化。"""
+    settings = config.settings_for(_data_dir())
+    out = {key: settings.get(key) for key in SETTINGS_WRITABLE if key in settings}
+    out["llm_key_set"] = bool(settings.get("llm_key"))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -125,22 +208,34 @@ def _access_stats():
 
 
 def _serve_status():
-    """常驻召回服务三态：running / idle（空闲自退，正常）/ error（异常）。"""
+    """常驻召回服务三态：running / idle（空闲自退，正常）/ error（异常）。
+
+    探测要连一次本地端口，Windows 上失败可能走满超时；结果缓存数秒，
+    避免每次刷新总览都卡住半秒。
+    """
     import socket
     from . import serve as serve_module
+
+    now = time.monotonic()
+    cached = _serve_cache.get("state")
+    if cached is not None and now - _serve_cache.get("at", 0.0) < SERVE_CACHE_TTL:
+        return cached
+
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(0.5)
+    s.settimeout(0.15)
     try:
         running = s.connect_ex(("127.0.0.1", 7867)) == 0
     finally:
         s.close()
     if running:
-        return "running"
-    # 端口连不上：看状态文件区分「空闲自退/正常关闭」vs「异常（从未启动或崩溃）」
-    state = serve_module.serve_state()
-    if state in ("idle-exit", "shutdown"):
-        return "idle"
-    return "error"
+        state = "running"
+    else:
+        # 端口连不上：看状态文件区分「空闲自退/正常关闭」vs「异常（从未启动或崩溃）」
+        raw = serve_module.serve_state()
+        state = "idle" if raw in ("idle-exit", "shutdown") else "error"
+    _serve_cache["at"] = now
+    _serve_cache["state"] = state
+    return state
 
 
 def _audit_recent(paths, n=50):
@@ -510,13 +605,21 @@ class _Handler(BaseHTTPRequestHandler):
                 self._serve_html()
             elif path.startswith("/assets/") and method == "GET":
                 self._serve_static(path)
-            # ── 写操作（POST） ──
-            elif path == "/api/settings/preview" and method == "POST":
-                self._handle_preview()
+            # ── 参数调试 ──
             elif path == "/api/batch/archive" and method == "POST":
                 self._handle_batch_archive()
             elif path == "/api/settings/save" and method == "POST":
                 self._handle_save_settings()
+            elif path == "/api/settings" and method == "GET":
+                self._send({"settings": _settings_public()})
+            elif path == "/api/settings/preview":
+                # GET 为只读形态（?query=），POST 为带参数的预览
+                self._handle_preview(params=params, method=method)
+            elif path == "/api/settings/save" and method == "GET":
+                # 只读探活：告知用 POST 提交，不做任何写盘
+                self._send({"ok": False, "method": "POST",
+                            "hint": "保存参数请用 POST /api/settings/save",
+                            "settings": _settings_public()})
             elif path == "/api/slo" and method == "GET":
                 self._send(_slo())
             elif path == "/api/trace" and method == "GET":
@@ -534,22 +637,26 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(length))
 
-    def _handle_preview(self):
-        """用临时参数值跑 recall，不落盘。返回 Top-5 + 分值分解。"""
-        body = self._read_body()
-        query = body.get("query", "").strip()
-        if not query:
-            self._send({"error": "missing query"}, 400)
-            return
+    def _handle_preview(self, params=None, method="POST"):
+        """用临时参数值跑 recall，不落盘。返回 Top-5 + 分值分解。
+
+        POST：参数在 JSON body 里；GET：参数走 query string，query 缺失时返回空结果（只读探活）。
+        """
+        body = self._read_body() if method == "POST" else {}
+        params = params or {}
+        if not body:
+            body = {key: values[0] for key, values in params.items() if len(values) == 1}
+        query = str(body.get("query") or "").strip()
         paths = _paths()
-        settings = config.settings_for(_data_dir())
-        for key in ("semantic_mix", "supersede_penalty", "expired_penalty",
-                    "boost", "access_gain", "importance_link"):
-            if key in body:
-                settings[key] = float(body[key])
+        settings, errors = _apply_setting_overrides(config.settings_for(_data_dir()), body)
+        if not query:
+            self._send({"query": "", "results": [], "settings": {
+                key: settings.get(key) for key in SETTINGS_WRITABLE if key in settings
+            }, "errors": errors})
+            return
         idx = index.Index(paths, settings)
         hits = idx.recall(query, limit=5)
-        self._send({"query": query, "results": hits})
+        self._send({"query": query, "results": hits, "errors": errors})
 
     def _handle_batch_archive(self):
         """批量归档：操作前 snapshot，逐条处理，返回成功/失败计数。"""
@@ -584,25 +691,40 @@ class _Handler(BaseHTTPRequestHandler):
                      "snapshot": str(snapshot_path)})
 
     def _handle_save_settings(self):
-        """保存检索参数到 data/config.json。"""
+        """保存检索参数到 data/config.json。
+
+        只写 SETTINGS_WRITABLE 列出的 key；类型按声明转换，非法值逐条报错不落盘。
+        """
         body = self._read_body()
-        allowed = ["semantic_mix", "supersede_penalty", "expired_penalty", "boost"]
         updates = {}
-        for key in allowed:
-            if key in body:
-                updates[key] = float(body[key])
+        errors = []
+        for key, value in body.items():
+            if key == "query":
+                continue
+            if key not in SETTINGS_WRITABLE:
+                errors.append("不可写参数: %s" % key)
+                continue
+            try:
+                updates[key] = _coerce_setting(key, value)
+            except ValueError as exc:
+                errors.append(str(exc))
         if not updates:
-            self._send({"error": "no valid settings keys provided"}, 400)
+            self._send({"error": "no valid settings keys provided",
+                        "details": errors}, 400)
             return
-        import json as _json
+        settings, range_errors = _apply_setting_overrides(dict(updates), updates)
+        errors.extend(range_errors)
+        # 写盘前过一遍范围/下限保护，避免把 0 预算之类的值写进配置
+        for key in updates:
+            updates[key] = settings[key]
         dd = _data_dir()
         cfg_path = Path(dd) / "config.json"
         cfg = {}
         if cfg_path.is_file():
-            cfg = _json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg.update(updates)
-        cfg_path.write_text(_json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        self._send({"saved": updates, "path": str(cfg_path)})
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._send({"saved": updates, "path": str(cfg_path), "errors": errors})
 
     # 前端静态文件：优先 dist/（Vite 构建产物），无 dist 时回退 gui-demo/（旧单文件）。
     def _frontend_root(self):

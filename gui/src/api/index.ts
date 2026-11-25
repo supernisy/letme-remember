@@ -1,6 +1,6 @@
 // letme-remember GUI API 层：封装后端读写 JSON API
 
-import type { MemoryDetail, MemoryList, Overview, Status, HealthIssue, PreviewRequest, PreviewResponse, BatchArchiveResponse, SloMetrics, TraceResponse } from './types'
+import type { MemoryDetail, MemoryList, Overview, Status, HealthIssue, PreviewRequest, PreviewResponse, BatchArchiveResponse, SloMetrics, TraceResponse, SettingsSnapshot } from './types'
 
 const BASE = '' // 同源；dev 模式由 vite proxy 转发 /api
 
@@ -67,8 +67,12 @@ export function batchArchive(entry_ids: string[]): Promise<BatchArchiveResponse>
   return post<BatchArchiveResponse>('/api/batch/archive', { entry_ids })
 }
 
-export function saveSettings(updates: Record<string, number>): Promise<{ saved: Record<string, number>; path: string }> {
-  return post<{ saved: Record<string, number>; path: string }>('/api/settings/save', updates)
+export function saveSettings(updates: Record<string, number | boolean | string>): Promise<{ saved: Record<string, unknown>; path: string; errors?: string[] }> {
+  return post<{ saved: Record<string, unknown>; path: string; errors?: string[] }>('/api/settings/save', updates)
+}
+
+export function fetchSettings(): Promise<{ settings: SettingsSnapshot }> {
+  return get<{ settings: SettingsSnapshot }>('/api/settings')
 }
 
 export function fetchSlo(): Promise<SloMetrics> {

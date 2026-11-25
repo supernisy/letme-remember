@@ -504,11 +504,13 @@ def cmd_batch_distill(args):
         out_path = Path(args.json_output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(_json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
-        # 写 trace（无 stored_memory_id，标记为 staged）
+        # 写 trace（无 stored_memory_id，标记为 staged；审批结果待人工确认）
         idx = index.Index(paths, settings)
         idx.trace_write(trace_id, args.file, llm_model=llm_model,
                         llm_temperature=0.0,
                         raw_candidate_json=_json.dumps(candidates[:3], ensure_ascii=False),
+                        approved_by="pending",
+                        approval_decision="pending",
                         stored_memory_id="staging:%s" % out_path)
         return {"count": len(candidates), "written": str(out_path)}
     if args.dry_run:
@@ -685,8 +687,8 @@ def cmd_edit(args):
     path = store._find_file(paths, entry_id)
     raw = path.read_text(encoding="utf-8")
     meta, body = frontmatter.parse(raw)
-    # initial snapshot
-    edit_module.snapshot(paths, entry_id, meta)
+    # initial snapshot（含正文，便于整版回退）
+    edit_module.snapshot(paths, entry_id, meta, body)
     print("已进入编辑模式（ID: %s）。支持命令: set <字段> <值> / preview <查询词> / save / discard" % entry_id)
     body_sections = frontmatter.body_sections(body)
     print("当前: boost=%s | conclusion=... | reason=..." % meta.get("boost", "1.0"))
@@ -703,7 +705,12 @@ def cmd_edit(args):
         if cmd_name == "set" and len(parts) >= 3:
             field, value = parts[1], parts[2]
             if field == "boost":
-                value = str(max(0.0, min(10.0, float(value))))
+                try:
+                    numeric = float(value)
+                except (TypeError, ValueError):
+                    print("  boost 需为数值（0~10）")
+                    continue
+                value = "%g" % max(0.0, min(10.0, numeric))
                 meta[field] = value
                 print("  OK: boost = %s" % value)
             elif field == "conclusion":
@@ -729,19 +736,7 @@ def cmd_edit(args):
                 body_sections.get("结论", ""),
                 body_sections.get("理由", ""))
             path.write_text(frontmatter.render(meta, body))
-        elif cmd_name == "preview" and len(parts) >= 2:
-            query = parts[1]
-            idx = index.Index(paths, settings)
-            hits = idx.recall(query, limit=5)
-            for i, h in enumerate(hits, 1):
-                print("  %d. %s  score=%.6f  id=%s" % (i, h["abstract"], h["score"], h["id"]))
-                print("     匹配度=%.4f 排序乘数=%.2f 新鲜度=%.4f 惩罚因子=%.4f" % (
-                    h.get("fused", 0), h.get("boost_val", 0),
-                    h.get("recency", 0), h.get("penalty", 0)))
-        elif cmd_name == "save":
-            meta["updated"] = gitutil.now_iso()
-            path.write_text(frontmatter.render(meta, body))
-            edit_module.snapshot(paths, entry_id, meta)
+            edit_module.snapshot(paths, entry_id, meta, body)
             print("已存档 (ID: %s)" % entry_id)
             break
         elif cmd_name == "discard":
@@ -771,10 +766,14 @@ def cmd_rollback(args):
     paths, settings = _paths(args)
     from . import edit as edit_module
     from . import frontmatter
-    meta, filepath = edit_module.restore(paths, args.entry_id)
+    version, filepath = edit_module.restore(paths, args.entry_id)
+    meta = dict(version.get("meta") or {})
     path = store._find_file(paths, args.entry_id)
     raw = path.read_text(encoding="utf-8")
     _, body = frontmatter.parse(raw)
+    # v2 备份含正文时整版还原；v1 备份只有 frontmatter，正文沿用当前内容。
+    if version.get("body") is not None:
+        body = version["body"]
     meta["updated"] = gitutil.now_iso()
     path.write_text(frontmatter.render(meta, body))
     store._sync_only(paths, settings)

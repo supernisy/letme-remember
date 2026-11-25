@@ -47,22 +47,22 @@ function level(v: number | null) {
         <div class="slo-card" :data-level="level(data.coverage)" role="button" @click="expanded = expanded === 'coverage' ? null : 'coverage'">
           <div class="card-label">覆盖率 ▾</div>
           <div class="card-val">{{ pct(data.coverage) }}</div>
-          <div class="card-sub">记忆中有来源链的占比</div>
+          <div class="card-sub">覆盖率 = 有来源链条目 / 总活跃条目</div>
         </div>
         <div class="slo-card" :data-level="level(data.freshness)" role="button" @click="expanded = expanded === 'freshness' ? null : 'freshness'">
           <div class="card-label">新鲜度 ▾</div>
           <div class="card-val">{{ pct(data.freshness) }}</div>
-          <div class="card-sub">近 90 天更新过的占比</div>
+          <div class="card-sub">新鲜度 = 近 90 天更新条目 / 总活跃条目</div>
         </div>
         <div class="slo-card info-card" role="button" @click="expanded = expanded === 'access' ? null : 'access'">
           <div class="card-label">查询负载 ▾</div>
           <div class="card-val">{{ data.recent_access }}</div>
-          <div class="card-sub">近 7 天被查询的记忆数</div>
+          <div class="card-sub">查询负载 = 近 7 天被召回条目数</div>
         </div>
         <div class="slo-card info-card" role="button" @click="expanded = expanded === 'distill' ? null : 'distill'">
           <div class="card-label">蒸馏成功率 ▾</div>
           <div class="card-val">{{ pct(data.distill_success_rate) }}</div>
-          <div class="card-sub">{{ data.distill_stored }}/{{ data.distill_total }} 条已入库</div>
+          <div class="card-sub">蒸馏成功率 = 已入库蒸馏 / 蒸馏总数（{{ data.distill_stored }}/{{ data.distill_total }}）</div>
         </div>
       </div>
 
