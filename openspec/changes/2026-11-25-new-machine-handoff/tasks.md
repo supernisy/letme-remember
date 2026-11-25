@@ -46,3 +46,16 @@
 - [x] 5.6 演练断言包内配置不含 `data_dir`、`llm_api_key`、`llm_base_url`，且含纯行为参数
 - [x] 5.7 真实库出包并在隔离家目录完成导入：445 条、7 份附件、`doctor` 0 `FAIL`、`recall` 命中、git 有 `import:` 提交
 - [x] 5.8 全量测试通过（含既有 323 例与本次新增 10 例）
+
+## 6. 一键落地与交付文档
+
+- [x] 6.1 `scripts/switch-machine.cmd` + `switch-machine.ps1`：双击完成 找 Python → 装依赖 → 体检 → 试运行 → 导入 → 自检；任一步失败即停且不改数据
+- [x] 6.2 Windows 中文交互放在 `.ps1`：实测 cmd 会把 UTF-8 批处理块按字节误解析（报「'defined' 不是内部或外部命令」），壳保持纯 ASCII
+- [x] 6.3 `scripts/switch-machine.command`：macOS 双击对等实现，依赖 `.gitattributes` 锁 LF
+- [x] 6.4 `docs/换机手册.md`：给人看，一页纸流程 + 463 个文件的清单 + 包内／新机／旧机三处目录结构
+- [x] 6.5 `docs/换机执行手册-AI版.md`：给 AI 看，S1–S7 带命令、退出码判据、失败决策树、八条可复现验收、回滚与非交互注意
+- [x] 6.6 包内 `SETUP.md` 改为「双击优先」，并加断言防止说明与脚本脱节
+- [x] 6.7 两个脚本各自在隔离 `LMR_HOME` 下真实跑通：445 条、7 份附件、`doctor` 9 OK / 1 WARN / 0 FAIL
+- [x] 6.8 `.gitattributes`：`.command` 强制 LF（带 CR 会 bad interpreter），`*.lmrpkg` 标为 binary
+- [x] 6.9 实测八条验收：inspect 445 / store 445 / 附件 7 / 索引 445 / recall 命中 / audit 1 条 import / git 有 `import:` / doctor 退出码 0
+- [x] 6.10 短码不可续签写入两份手册：过期只能重出包或改用根密钥
