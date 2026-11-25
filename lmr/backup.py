@@ -17,11 +17,12 @@ import shutil
 import tarfile
 from pathlib import Path
 
+from . import config as config_module
 from . import crypto as crypto_module
 from . import gitutil
 from .errors import ValidationError
 
-KEY_DIR = Path.home() / ".letme-remember"
+KEY_DIR = config_module.HOME_DIR
 KEY_FILE = KEY_DIR / "backup.key"
 
 

@@ -11,14 +11,29 @@ import os
 from pathlib import Path
 
 ENV_DATA_DIR = "LMR_DATA_DIR"
+ENV_HOME = "LMR_HOME"
 ENV_MIGRATION_DIR = "LMR_MIGRATION_DIR"
 ENV_DISABLE_TOKENIZER = "LMR_DISABLE_TOKENIZER"
 ENV_NO_NETWORK_PROBE = "LMR_NO_NETWORK_PROBE"
 ENV_DISABLE_EMBEDDING = "LMR_DISABLE_EMBEDDING"
 ENV_EMBED_MODEL = "LMR_EMBED_MODEL"
 
-DEFAULT_DATA_DIR = Path.home() / ".letme-remember" / "data"
-USER_CONFIG_DIR = Path.home() / ".letme-remember"
+
+def _home_dir() -> Path:
+    """家目录：默认 ~/.letme-remember，可用 LMR_HOME 整体搬走。
+
+    有这个开关，才能在同一台机器上模拟「另一台新机」——数据、密钥、
+    用户级配置三者一起隔离，不会碰到正在用的那份。
+    """
+    override = os.environ.get(ENV_HOME)
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path.home() / ".letme-remember"
+
+
+HOME_DIR = _home_dir()
+DEFAULT_DATA_DIR = HOME_DIR / "data"
+USER_CONFIG_DIR = HOME_DIR
 USER_CONFIG_PATH = USER_CONFIG_DIR / "config.json"
 
 DEFAULT_SETTINGS = {

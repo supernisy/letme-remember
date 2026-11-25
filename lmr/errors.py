@@ -11,6 +11,8 @@ EXIT_INTERNAL = 4
 EXIT_CREDENTIAL = 5
 EXIT_INTEGRITY = 6
 EXIT_BLOCKED = 7
+# 环境自检未通过：不是数据坏了，是这台机器还跑不起来（缺目录/缺索引/缺运行环境）。
+EXIT_UNHEALTHY = 8
 
 
 class MemError(Exception):

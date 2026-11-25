@@ -28,10 +28,144 @@ from . import crypto
 from . import frontmatter
 from . import keys
 from . import migrate
+from . import tokenizer
 from .errors import BlockedError, CredentialError, IntegrityError, ValidationError
 
 MAGIC = b"LMRPKG/1"
 HEADER_FORMAT = "lmr-package/1"
+SETUP_NAME = "SETUP.md"
+ENV_NAME = "ENVIRONMENT.json"
+REQUIREMENTS_NAME = "requirements.txt"
+DEFAULT_CLONE = "https://ghfast.top/https://github.com/supernisy/letme-remember.git"
+
+
+# ---------------------------------------------------------------------------
+# 包内自解释：新机手边没有旧机的对话，包必须自己说清「怎么落地」。
+# 这里刻意不写旧机绝对路径——导入时正文里的旧路径会被改写成新机路径，
+# 写进说明反而会变成误导。旧路径只留在 manifest.json 里供机器读。
+# ---------------------------------------------------------------------------
+
+def environment_info() -> dict:
+    """记录「在什么环境里打的包」，方便新机对照装依赖。"""
+    import platform
+    import sqlite3
+    import sys
+
+    from . import __version__
+
+    return {
+        "format": "lmr-env/1",
+        "lmr": __version__,
+        "python": "%d.%d.%d" % sys.version_info[:3],
+        "python_min": "3.11",
+        "sqlite": sqlite3.sqlite_version,
+        "platform": platform.platform(),
+        "tokenizer": tokenizer.tokenizer_version(),
+        "crypto": crypto.available(),
+        "requirements": _requirements_snapshot().decode("utf-8", errors="replace"),
+    }
+
+
+def _requirements_snapshot() -> bytes:
+    """把打包时的依赖清单原样带上：新机照抄安装，不靠猜。"""
+    candidate = Path(__file__).resolve().parent.parent / REQUIREMENTS_NAME
+    if candidate.is_file():
+        return candidate.read_bytes()
+    return "# 无运行时强依赖；建议安装 jieba==0.42.1\n".encode("utf-8")
+
+
+def render_setup(header: dict) -> str:
+    """给新机看的四步说明。内容是固定的，只有计数是变量。"""
+    pkg_id = header.get("package_id") or "lmrpkg-xxx"
+    counts = header.get("refs_counts") or {}
+    broken = int(counts.get("broken") or 0)
+    items = header.get("items") or 0
+    created = header.get("created") or ""
+    return """# 记忆迁移包 · 新机落地说明
+
+这个包里是 {items} 条记忆、若干附件，以及一份引用清单。
+生成时间：{created}
+包标识：{pkg_id}
+
+按下面四步做，不需要旧机器在场。
+
+## 0. 先确认手里有两样东西
+
+- 本包文件：`{pkg_id}.lmrpkg`
+- 一把钥匙，二选一：
+  - **12 位短码**（形如 `XXXX-XXXX-XXXX`）：72 小时内有效，只能用一次，适合交接；
+  - **根密钥**（44 字符）：长期有效，不消耗，适合自己用。
+
+短码过期或已用过，不要重试超过 5 次（会锁定），直接改用根密钥。
+
+## 1. 拿到程序
+
+```bash
+git clone {clone}
+cd letme-remember
+```
+
+没有网络时：把旧机的代码目录整个拷过来，效果一样。记忆不在代码里，代码也不含任何一条记忆。
+
+## 2. 装依赖
+
+```bash
+pip install -r requirements.txt
+```
+
+只有一个运行时依赖（中文分词）。不装也能跑，检索会降级为内置分词。
+
+## 3. 先验包，再导入
+
+```bash
+python mem.py import --from {pkg_id}.lmrpkg --inspect
+python mem.py import --from {pkg_id}.lmrpkg --grant XXXX-XXXX-XXXX --dry-run
+python mem.py import --from {pkg_id}.lmrpkg --grant XXXX-XXXX-XXXX
+```
+
+第二条是试运行：解密、校验、改写路径全部走一遍，但不落盘。第一条不需要钥匙，只看包有没有损坏。
+
+用根密钥时把 `--grant XXXX-XXXX-XXXX` 换成 `--key <44 字符根密钥>`。
+
+包放在哪个目录都行，导入完成后就不再依赖这个文件。
+
+## 4. 验证能用
+
+```bash
+python mem.py doctor
+python mem.py recall 任意关键词
+```
+
+`doctor` 全部 `[OK]` 即上岗；有 `[WARN]` 可以先用，有 `[FAIL]` 先处理。
+
+## 关于断链
+
+本包内有 **{broken}** 条记忆引用过库外原文。这些原文没有随包带走（原因见筛选档位），
+导入后引用点开是空的，但记忆本身完整。
+清单在包外的 `<包标识>-refs.json`，导入后也会落到迁移目录。
+
+## 这个包不含什么
+
+- 不含旧机的数据目录 git 历史（只带当前状态）；
+- 不含历史加密备份；
+- 不含按当前筛选档位排除的条目（例如求职类）。
+
+## 三件不要做的事
+
+1. 不要把包和根密钥放在同一个地方——加密的意义就在于此。
+2. 不要把 `.lmrpkg` 提交进任何 git 仓库。
+3. 旧机数据在 `doctor` 全绿之前不要删。
+
+## 出问题时按这个顺序查
+
+| 现象 | 原因 | 怎么办 |
+|---|---|---|
+| `短码不正确` | 抄错一位或已过期 | 核对大小写无关，但 I/L/O/U 会被归一化；过期就回旧机重签 |
+| `该一次性钥匙已在本机使用过` | 同一台机重复导入 | 改用根密钥 |
+| `根密钥不正确` | 钥匙与包不配套 | 用 `key-backup` 核对指纹，不一致说明拿错了钥匙 |
+| `条目数不一致` | 包被改动或传输损坏 | 重新传输，或回旧机重新导出 |
+| `doctor` 显示索引 FAIL | 索引没跟着过来 | `python mem.py rebuild` |
+""".format(items=items, created=created, pkg_id=pkg_id, broken=broken, clone=DEFAULT_CLONE)
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +357,10 @@ def collect_files(paths, included_entries, attachments: dict | None = None) -> d
     ):
         path = Path(path)
         if path.is_file():
-            files[arcname] = path.read_bytes()
+            if arcname == "config.json":
+                files[arcname] = portable_config(path.read_bytes())
+            else:
+                files[arcname] = path.read_bytes()
     if paths.proposals.is_dir():
         for proposal in sorted(paths.proposals.glob("*.json")):
             files["proposals/" + proposal.name] = proposal.read_bytes()
@@ -314,7 +451,22 @@ def run_export(paths, profile="work", rules_path=None, dry_run=False, grant_ttl=
         migrate.write_excerpt(staging, Path(item["origin"]).name, excerpt["text"])
         attachments[item["attachment"]] = excerpt["text"]
 
+    created = (now or datetime.now().astimezone()).replace(microsecond=0).isoformat()
+    header = {
+        "package_id": pkg_id,
+        "created": created,
+        "items": len(entries),
+        "profile": rules.get("profile"),
+        "refs_counts": report["refs_counts"],
+    }
+
     files = collect_files(paths, entries, attachments)
+    # 三份「让包自解释」的文件：说明、环境快照、依赖清单。
+    # 它们不含任何记忆正文，明文可读——解包先看这三份就知道该怎么落地。
+    files[SETUP_NAME] = render_setup(header).encode("utf-8")
+    files[ENV_NAME] = json.dumps(
+        environment_info(), ensure_ascii=False, indent=2).encode("utf-8")
+    files[REQUIREMENTS_NAME] = _requirements_snapshot()
     files["refs.json"] = json.dumps({
         "format": "lmr-refs/1",
         "counts": report["refs_counts"],
@@ -324,7 +476,7 @@ def run_export(paths, profile="work", rules_path=None, dry_run=False, grant_ttl=
         "format": "lmr-manifest/1",
         "source_root": str(paths.root),
         "package_id": pkg_id,
-        "created": (now or datetime.now().astimezone()).replace(microsecond=0).isoformat(),
+        "created": created,
         "profile": rules.get("profile"),
         "items": len(entries),
         "refs_counts": report["refs_counts"],
@@ -340,13 +492,6 @@ def run_export(paths, profile="work", rules_path=None, dry_run=False, grant_ttl=
         grant, code = keys.make_grant(pkg_key, ttl_hours=grant_ttl, now=now)
         expiry = grant["expiry"]
 
-    header = {
-        "package_id": pkg_id,
-        "created": (now or datetime.now().astimezone()).replace(microsecond=0).isoformat(),
-        "items": len(entries),
-        "profile": rules.get("profile"),
-        "refs_counts": report["refs_counts"],
-    }
     data = build_package(payload, pkg_key, header, grant)
 
     target = Path(out) if out else (packages_dir(paths) / (pkg_id + ".lmrpkg"))
@@ -464,6 +609,8 @@ def _commit(paths, staged: dict, force: bool) -> dict:
             dest = Path(paths.root) / name
         else:
             # config.json 等机器相关文件不导入：新机的配置不该被旧机覆盖。
+            # 包内自解释文档（SETUP/ENVIRONMENT/requirements）也不落盘——它们
+            # 是给人看的，留在包里即可，不占数据目录。
             skipped.append(name)
             continue
         if dest.exists() and not force:
@@ -473,6 +620,98 @@ def _commit(paths, staged: dict, force: bool) -> dict:
         dest.write_bytes(data)
         imported.append(name)
     return {"imported": imported, "skipped": skipped}
+
+
+# 这些键跟机器绑定，绝不从旧机搬：搬过来只会指向一个不存在的路径。
+CONFIG_MACHINE_KEYS = {"data_dir"}
+# 凭据类键一个都不带：包是加密的，但「凭据永远不随记忆走」是原则，不是概率问题。
+CONFIG_SECRET_HINTS = ("key", "token", "secret", "password", "credential", "cookie")
+# 服务接入整族排除：端点、模型名、密钥都是本机环境，换机后要么失效要么是多余痕迹。
+CONFIG_MACHINE_PREFIXES = ("llm_",)
+
+
+def _is_secret_key(name: str) -> bool:
+    lowered = name.lower()
+    return any(hint in lowered for hint in CONFIG_SECRET_HINTS)
+
+
+def _portable_keys() -> set:
+    """可移植设置的白名单：只带纯行为参数。
+
+    用 DEFAULT_SETTINGS 当白名单，而不是「排除 data_dir + 凭据」。后者的漏洞是
+    永远会有下一个键（LLM 网关地址、云端备份目标）被漏掉；前者漏掉的只是行为
+    参数，代价是回到默认值，可以接受。
+    """
+    return set(config.DEFAULT_SETTINGS) - {"allowlist_extra"}
+
+
+def _is_portable_key(name: str) -> bool:
+    if _is_secret_key(name):
+        return False
+    if any(name.startswith(prefix) for prefix in CONFIG_MACHINE_PREFIXES):
+        return False
+    return name in _portable_keys()
+
+
+def portable_config(raw: bytes) -> bytes:
+    """把数据目录配置裁成可移植部分：只留行为参数。"""
+    try:
+        cfg = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return b"{}"
+    if not isinstance(cfg, dict):
+        return b"{}"
+    cleaned = {key: value for key, value in cfg.items() if _is_portable_key(key)}
+    return json.dumps(cleaned, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _merge_config(paths, blob) -> list:
+    """把旧机的可移植设置补进新机配置：只补缺失键，不覆盖新机已有选择。"""
+    if not blob:
+        return []
+    try:
+        incoming = json.loads(blob.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(incoming, dict):
+        return []
+    current = {}
+    if paths.config.is_file():
+        try:
+            current = json.loads(paths.config.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError):
+            current = {}
+    merged = []
+    for key, value in incoming.items():
+        if key in CONFIG_MACHINE_KEYS or not _is_portable_key(key) or key in current:
+            continue
+        current[key] = value
+        merged.append(key)
+    if merged:
+        paths.config.parent.mkdir(parents=True, exist_ok=True)
+        paths.config.write_text(
+            json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return merged
+
+
+def _audit_import(paths, pkg_id, count):
+    """导入本身也要留痕：否则私有 git 的历史会从「导入」这一步开始断层。"""
+    try:
+        from . import gitutil
+        stamp = gitutil.now_iso()
+        with paths.audit.open("a", encoding="utf-8") as handle:
+            handle.write("%s\timport\t%s\t%d\n" % (stamp, pkg_id or "package", count))
+    except OSError:
+        pass
+
+
+def _git_commit(paths, message):
+    try:
+        from . import gitutil
+        return gitutil.commit(paths.root, message) or ""
+    except Exception:
+        # git 缺失不该让导入失败：记忆已经落盘，审计是加分项。
+        return ""
 
 
 def run_import(paths, package, grant=None, root_key=None, new_host=None,
@@ -503,8 +742,6 @@ def run_import(paths, package, grant=None, root_key=None, new_host=None,
             keys.record_failure(ledger, pkg_id)
             keys.save_ledger(ledger_file, ledger)
             raise
-        keys.record_success(ledger, pkg_id, grant)
-        keys.save_ledger(ledger_file, ledger)
     else:
         payload = open_payload(pkg, root_key=root_key)
 
@@ -531,8 +768,18 @@ def run_import(paths, package, grant=None, root_key=None, new_host=None,
         report["would_import"] = len(staged)
         return report
 
+    # 短码只在真正落盘后才记消耗：试运行不该把用户自己的钥匙用掉。
+    if grant:
+        keys.record_success(ledger, pkg_id, grant)
+        keys.save_ledger(ledger_file, ledger)
+
     refs_blob = staged.pop("refs.json", None)
+    config_blob = staged.pop("config.json", None)
+    # MEMORY.md 是索引派生物、audit.log 是本机审计流，都不从旧机搬过来。
+    for machine_local in ("MEMORY.md", "audit.log", SETUP_NAME, ENV_NAME, REQUIREMENTS_NAME):
+        staged.pop(machine_local, None)
     result = _commit(paths, staged, force)
+    report["config_merged"] = _merge_config(paths, config_blob)
     if refs_blob:
         refs_file = migration_dir(paths) / ("%s-refs.json" % (pkg_id or "imported"))
         refs_file.parent.mkdir(parents=True, exist_ok=True)
@@ -545,9 +792,18 @@ def run_import(paths, package, grant=None, root_key=None, new_host=None,
     else:
         report["index"] = "skipped"
 
+    # 审计闭环：私有 git 里要有一条「某包导入了 N 条」的记录，否则历史断层。
+    _audit_import(paths, pkg_id, report["imported"])
+    report["audit"] = _audit_and_commit(paths, pkg_id, report["imported"])
+
     # 宿主接入是可选项：新机宿主未定时不能让它卡住整个导入。
     report["host"] = "skipped" if no_host else _install_host(report)
     return report
+
+
+def _audit_and_commit(paths, pkg_id, count):
+    message = "import: 从 %s 导入 %d 条记忆" % (pkg_id or "迁移包", count)
+    return _git_commit(paths, message) and "committed" or "no-change"
 
 
 def manifest_root(files: dict) -> str:
@@ -566,7 +822,10 @@ def _rebuild(paths):
         from . import config as config_module
         from . import index as index_module
         settings = config_module.settings_for(paths.root)
-        index_module.Index(paths, settings).rebuild()
+        idx = index_module.Index(paths, settings)
+        idx.rebuild()
+        # MEMORY.md 是索引派生物，旧机那份不搬进来，这里按新库重建。
+        idx.build_memory_md()
         return "rebuilt"
     except Exception as exc:  # 索引可重建，失败不阻断导入
         return "failed: %s" % exc

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import config, distill, edit as edit_module, gitutil, importprep, index, proposal, queue, store
 from . import arbitrator
+from . import doctor
 from . import llm as llm_module
 from . import judgment
 from . import host as host_module
@@ -29,6 +30,16 @@ CANDIDATE_FIELDS = (
     "boost", "valid_from", "created", "invalid_at", "superseded_by",
     "source_category", "original_date", "batch",
 )
+
+
+class Result:
+    """带自定义退出码的输出。普通命令返回字符串时一律视为成功。"""
+
+    __slots__ = ("text", "exit_code")
+
+    def __init__(self, text, exit_code=EXIT_OK):
+        self.text = text
+        self.exit_code = exit_code
 
 
 def _common():
@@ -245,6 +256,9 @@ def _build_parser():
     import_cmd.add_argument("--new-host", help="写入新机的宿主标识（默认 work-laptop）")
     import_cmd.add_argument("--dry-run", action="store_true", help="只校验与试运行，不落盘")
     import_cmd.add_argument("--force", action="store_true", help="同名条目覆盖")
+
+    doctor_cmd = sub.add_parser("doctor", parents=[common], help="自检：这套记忆现在能不能用")
+    doctor_cmd.add_argument("--json", action="store_true", help="输出机器可读的检查结果")
 
     key_backup_cmd = sub.add_parser("key-backup", parents=[common], help="输出密钥恢复卡（含指纹与包清单）")
     key_backup_cmd.add_argument("--paper", action="store_true", help="输出可打印/手抄的纯文本")
@@ -973,12 +987,21 @@ def _format_import(report):
         "  附件          %d 份" % report["attachments"],
         "  宿主标识      %s" % report["new_host"],
         "  索引          %s" % report["index"],
+        "  审计          %s" % report.get("audit", ""),
         "  宿主接入      %s" % report["host"],
     ]
     if report.get("skipped"):
         lines.append("  跳过          %d 个（同名已存在或机器相关配置）" % len(report["skipped"]))
+    if report.get("config_merged"):
+        lines.append("  配置         补入 %d 项设置（机器相关与凭据项不搬）"
+                     % len(report["config_merged"]))
     if report.get("source_root"):
         lines.append("  来源          %s" % report["source_root"])
+    lines.append("")
+    lines.append("下一步")
+    lines.append("  1) 自检    python mem.py doctor")
+    lines.append("  2) 试查    python mem.py recall <任意关键词>")
+    lines.append("  3) 接宿主  python mem.py setup --host <宿主名>")
     return "\n".join(lines) + "\n"
 
 
@@ -1023,6 +1046,17 @@ def cmd_key_backup(args):
     has_data = Path(paths.root).is_dir()
     card = migrate_pack.recovery_card(paths if has_data else None, paper=args.paper)
     return card if isinstance(card, str) else json.dumps(card, ensure_ascii=False, indent=2) + "\n"
+
+
+def cmd_doctor(args):
+    """自检只读：不初始化目录、不重建索引，缺什么就报什么。"""
+    paths, settings = _paths(args, allow_missing=True)
+    report = doctor.run(paths, settings)
+    if args.json:
+        text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    else:
+        text = doctor.format_report(report)
+    return Result(text, doctor.exit_code(report))
 
 
 def cmd_serve(args):
@@ -1088,6 +1122,7 @@ HANDLERS = {
     "export": cmd_export,
     "import": cmd_import,
     "key-backup": cmd_key_backup,
+    "doctor": cmd_doctor,
     "serve": cmd_serve,
     "serve-shutdown": cmd_serve_shutdown,
     "gui": cmd_gui,
@@ -1099,11 +1134,14 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
         result = HANDLERS[args.command](args)
+        code = EXIT_OK
+        if isinstance(result, Result):
+            result, code = result.text, result.exit_code
         if isinstance(result, str):
             print(result, end="" if result.endswith("\n") else "\n")
         elif result is not None:
             print(json.dumps(result, ensure_ascii=False, indent=2))
-        return EXIT_OK
+        return code
     except MemError as exc:
         print("错误: %s" % exc.message, file=sys.stderr)
         return exc.exit_code
