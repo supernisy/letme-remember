@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from datetime import date, datetime
@@ -95,6 +96,18 @@ class Index:
             conn.executescript(SCHEMA_SQL)
         return conn
 
+    def _connect_readonly(self):
+        """只读连接（mode=ro）：不建表、不迁移、不写盘。
+
+        供每轮自动召回这类挂在输入路径上的读调用使用：数据库不存在时明确报错，
+        而不是隐式创建一个空库；只读挂载或沙箱受限时也能正常查询。
+        """
+        if not self.paths.db.is_file():
+            raise InternalError("索引不存在，无法只读检索；请先运行 rebuild")
+        conn = sqlite3.connect(self.paths.db.as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def _meta(self, conn, key):
         row = conn.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
         return row["v"] if row else None
@@ -128,16 +141,18 @@ class Index:
 
     def _embedding_on(self):
         """语义检索是否启用（配置开关 + 环境开关 + 依赖可用）。"""
-        import os
         if os.environ.get(config.ENV_DISABLE_EMBEDDING) == "1":
             return False
         if not self.settings.get("embedding_enabled", True):
             return False
         return _emb.available()
 
-    def _semantic_scores(self, query, rowids):
-        """对给定 rowids 计算与 query 的余弦相似度（已归一化向量 → 点积）。"""
-        conn = self._connect()
+    def _semantic_scores(self, query, rowids, readonly=False):
+        """对给定 rowids 计算与 query 的余弦相似度（已归一化向量 → 点积）。
+
+        只读召回时用只读连接取向量，避免 _connect() 的建表脚本触发写库。
+        """
+        conn = self._connect_readonly() if readonly else self._connect()
         try:
             qv = _emb.embed(query)
             if qv is None:
@@ -306,19 +321,26 @@ class Index:
         import math
         return base_boost * (1.0 + gain * math.log(1.0 + access_count))
 
-    def recall(self, query, as_of=None, type_filter=None, limit=None):
+    def recall(self, query, as_of=None, type_filter=None, limit=None, readonly=False):
         """返回按 相关度 × 权重 × 新鲜度 排序的摘要列表。
 
         相关度 = 关键词(BM25 + 子串) 与 语义(余弦) 的融合（RRF）。
         语义不可用时自动退化为纯关键词，不影响结果可用性。
+
+        readonly=True（或 LMR_READONLY=1）走纯读路径：mode=ro 打开索引、
+        跳过 sync()、不写访问计数；LMR_SKIP_ACCESS_LOG=1 只跳过访问计数。
         """
-        self.sync()
+        if os.environ.get(config.ENV_READONLY) == "1":
+            readonly = True
+        skip_access = readonly or os.environ.get(config.ENV_SKIP_ACCESS_LOG) == "1"
+        if not readonly:
+            self.sync()
         as_of_date = _as_date(as_of) if as_of else date.today()
         if as_of_date is None:
             raise InternalError("as-of 日期非法")
         historical = as_of is not None
         limit = int(self.settings.get("max_results", 20)) if limit is None else int(limit)
-        conn = self._connect()
+        conn = self._connect_readonly() if readonly else self._connect()
         try:
             relevance = {}
             terms = tokenizer.query_terms(query)
@@ -340,7 +362,7 @@ class Index:
             # 语义分数融合（RRF）：关键词命中得基础分，语义命中叠加。
             semantic = {}
             if self._embedding_on() and relevance:
-                semantic = self._semantic_scores(query, list(relevance.keys()))
+                semantic = self._semantic_scores(query, list(relevance.keys()), readonly=readonly)
 
             # 检索回馈：读历史访问计数，用于 boost 上浮（本次命中在排序后才记录）。
             access_counts = self._access_counts(conn)
@@ -396,6 +418,7 @@ class Index:
                 results.append({
                     "id": row["id"], "abstract": row["abstract"], "type": row["type"],
                     "score": round(score, 6), "path": row["path"],
+                    "host": row["host"],
                     "semantic": round(float(sem), 6),
                     "fused": round(fused, 6), "boost_val": round(boost, 6),
                     "recency": round(self._recency(row["valid_from"], as_of_date, boost=boost) if not has_expired else 1.0, 6),
@@ -404,8 +427,9 @@ class Index:
                 })
             results.sort(key=lambda item: (-item["score"], item["id"]))
             top = results[:limit]
-            self._record_access(conn, [r["id"] for r in top])
-            conn.commit()
+            if not skip_access:
+                self._record_access(conn, [r["id"] for r in top])
+                conn.commit()
             return top
         finally:
             conn.close()
@@ -514,20 +538,20 @@ class Index:
         budget = int(self.settings.get("injection_budget_bytes", 8192)) if budget is None else int(budget)
         if query:
             hits = self.recall(query, limit=limit)
-            ordered = [(h["abstract"], h["id"]) for h in hits]
+            ordered = [(h["abstract"], h["id"], h.get("host") or "unknown") for h in hits]
         else:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT id, abstract FROM memories WHERE archived=0 AND deleted=0 ORDER BY id"
+                    "SELECT id, abstract, host FROM memories WHERE archived=0 AND deleted=0 ORDER BY id"
                 ).fetchall()
             finally:
                 conn.close()
-            ordered = [(row["abstract"], row["id"]) for row in rows]
+            ordered = [(row["abstract"], row["id"], row["host"] or "unknown") for row in rows]
         lines = []
         used = 0
-        for abstract, entry_id in ordered:
-            line = "- %s [%s]\n" % (abstract, entry_id)
+        for abstract, entry_id, host in ordered:
+            line = "- %s [%s|%s]\n" % (abstract, entry_id, host)
             size = len(line.encode("utf-8"))
             if used + size > budget:
                 break

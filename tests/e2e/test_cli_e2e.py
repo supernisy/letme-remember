@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,36 @@ class TestCliE2E(unittest.TestCase):
         self.assertEqual(self.run_mem("invalidate", written["id"], "--by", "新条目").returncode, 0)
         self.assertEqual(self.run_mem("rebuild").returncode, 0)
         self.assertEqual(self.run_mem("list").returncode, 0)
+
+    def test_host_and_readonly_recall(self):
+        record = self.run_mem(
+            "record", "--name", "宿主标签条目", "--abstract", "宿主标签摘要",
+            "--type", "semantic", "--conclusion", "结论正文", "--reason", "理由正文",
+            "--author", "dsh", "--host", "dsh",
+        )
+        self.assertEqual(record.returncode, 0, record.stderr)
+        written = json.loads(record.stdout)
+        shown = self.run_mem("show", written["id"])
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("host: dsh", shown.stdout)
+
+        recalled = self.run_mem("recall", "宿主标签", "--readonly")
+        self.assertEqual(recalled.returncode, 0, recalled.stderr)
+        rows = json.loads(recalled.stdout)
+        hit = next(row for row in rows if row["id"] == written["id"])
+        self.assertEqual(hit["host"], "dsh")
+        self.assertTrue(hit["path"].startswith(os.path.join(self.tmp.name, "store")))
+        conn = sqlite3.connect(os.path.join(self.tmp.name, ".index", "index.db"))
+        try:
+            count = conn.execute(
+                "SELECT count FROM access WHERE id=?", (written["id"],)).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(count, "只读召回不得写访问计数")
+
+        help_text = self.run_mem("record", "--help").stdout
+        self.assertIn("semantic", help_text)
+        self.assertNotIn("9 类", help_text)
 
     def test_exit_codes(self):
         # @req 5.2

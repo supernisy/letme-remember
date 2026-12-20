@@ -100,6 +100,20 @@ mem setup --host workbuddy   # 一键把记忆能力接入 WorkBuddy（生成 ho
 
 候选蒸馏后按风险分级：L0（无冲突、低重要）静默入库；L1/L2 进入**待审队列**，用 `mem queue list` 查看、`mem queue approve <id>` / `mem queue reject <id>` 处理；超时（默认 7 天）自动降级到 archive 冷存储，绝不静默丢弃。
 
+## 多宿主共享与只读召回（v1.5）
+
+`host` / `author` 只是来源标签：WorkBuddy、DSH（`dsh-lmr` 插件）与手动写入维护的是**同一份库**。
+
+```bash
+mem recall "关键词" --readonly                 # 纯读：不写访问计数、不自动同步索引
+mem check-duplicate --abstract "待写入的摘要"   # 写入前预检：噪音形状 + 撞库相似度（只读）
+```
+
+- 读路径零写入：`--readonly`（或 `LMR_READONLY=1`）以只读连接打开索引、跳过同步；`LMR_SKIP_ACCESS_LOG=1` 仅跳过访问计数（仍允许同步）。
+- `recall` 结果与 `serve` 回包（`{"ok":true,"results":[...]}`）都带 `host` 与 `path`；注入目录行格式为 `- 摘要 [id|host]`。
+- `record --host <标签>` 显式标注写入宿主；`--type` 为 CoALA 三类（`semantic` / `episodic` / `procedural`）。
+- `check-duplicate` 与 DSH 侧 `lib/dedupe.js` 同阈值：字符二元组包含式相似度 `≥0.62` 同义、`0.45–0.62` 近似，命中返回 `noise / blocked / collisions`（含 `id`、`host`、`similarity`、`level`），由调用方选择取代 / 放弃 / 改写，不直接落盘。
+
 ## 加密备份（v1.2）
 
 ```bash

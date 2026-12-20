@@ -14,7 +14,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import config, distill, edit as edit_module, gitutil, importprep, index, proposal, queue, store
+from . import config, dedupe, distill, edit as edit_module, gitutil, importprep, index, proposal, queue, store
 from . import arbitrator
 from . import doctor
 from . import llm as llm_module
@@ -26,7 +26,7 @@ from . import incremental as incremental_module
 from .errors import EXIT_INTERNAL, EXIT_OK, EXIT_VALIDATION, MemError, NotFoundError, ValidationError
 
 CANDIDATE_FIELDS = (
-    "name", "abstract", "type", "conclusion", "reason", "author", "key",
+    "name", "abstract", "type", "conclusion", "reason", "author", "host", "key",
     "boost", "valid_from", "created", "invalid_at", "superseded_by",
     "source_category", "original_date", "batch",
 )
@@ -63,10 +63,11 @@ def _build_parser():
     record.add_argument("--candidate", help="候选记忆的 JSON 文件路径")
     record.add_argument("--name", help="身份名（同类型内唯一）")
     record.add_argument("--abstract", help="一句话摘要")
-    record.add_argument("--type", help="9 类类型之一")
+    record.add_argument("--type", help="CoALA 三类类型之一：semantic / episodic / procedural")
     record.add_argument("--conclusion", help="结论正文")
     record.add_argument("--reason", help="理由正文（必填）")
     record.add_argument("--author", help="写入者标识")
+    record.add_argument("--host", help="写入宿主标签（如 workbuddy / dsh / manual）")
     record.add_argument("--key", help="按类型分组键自动推导身份名")
     record.add_argument("--boost", help="排序乘数，范围 [0, 10]（检索时抬升排位）")
     record.add_argument("--valid-from", dest="valid_from", help="生效日期 ISO 8601")
@@ -83,6 +84,16 @@ def _build_parser():
     recall.add_argument("--as-of", dest="as_of", help="查询该日期成立的真相")
     recall.add_argument("--type", dest="type_filter", help="按类型筛选")
     recall.add_argument("--limit", type=int, help="返回条数上限")
+    recall.add_argument("--readonly", action="store_true",
+                        help="纯读模式：只读打开索引、跳过同步、不写访问计数")
+
+    check_dup = sub.add_parser(
+        "check-duplicate", parents=[common],
+        help="写入前检查噪音形状与撞库相似度（只读，不落盘）",
+    )
+    check_dup.add_argument("--abstract", required=True, help="待写入的一句话摘要")
+    check_dup.add_argument("--conclusion", default="", help="待写入的结论正文（可选）")
+    check_dup.add_argument("--limit", type=int, default=5, help="从库内召回候选比对的条数上限")
 
     show = sub.add_parser("show", parents=[common], help="按定位标识读回完整正文")
     show.add_argument("entry_id")
@@ -311,8 +322,24 @@ def cmd_record(args):
 def cmd_recall(args):
     paths, settings = _paths(args)
     return index.Index(paths, settings).recall(
-        args.query, as_of=args.as_of, type_filter=args.type_filter, limit=args.limit
+        args.query, as_of=args.as_of, type_filter=args.type_filter, limit=args.limit,
+        readonly=getattr(args, "readonly", False),
     )
+
+
+def cmd_check_duplicate(args):
+    """写入前的防稀释预检：噪音形状 + 撞库相似度，全程只读不写盘。"""
+    paths, settings = _paths(args)
+    abstract = (args.abstract or "").strip()
+    if not abstract:
+        raise ValidationError("摘要不能为空")
+    conclusion = args.conclusion or ""
+    noise = dedupe.noise_hit("%s %s" % (abstract, conclusion))
+    if noise is not None:
+        return {"noise": noise, "blocked": True, "collisions": []}
+    existing = index.Index(paths, settings).recall(
+        abstract, limit=int(args.limit or 5), readonly=True)
+    return dedupe.check(abstract, conclusion, existing)
 
 
 def cmd_show(args):
@@ -1085,6 +1112,7 @@ HANDLERS = {
     "init": cmd_init,
     "record": cmd_record,
     "recall": cmd_recall,
+    "check-duplicate": cmd_check_duplicate,
     "show": cmd_show,
     "invalidate": cmd_invalidate,
     "rebuild": cmd_rebuild,

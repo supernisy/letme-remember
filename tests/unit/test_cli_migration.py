@@ -57,7 +57,7 @@ class CliMigrationTest(MemTestCase):
         package = list(Path(self.migration.name).glob("packages/*.lmrpkg"))[0]
         target = tempfile.TemporaryDirectory()
         self.addCleanup(target.cleanup)
-        code = self.run_cli("import", "--from", package, "--key", crypto.generate_key(),
+        code = self.run_cli("import", "--from", package, "--key=" + crypto.generate_key(),
                             "--no-index", "--data-dir", target.name)
         self.assertEqual(code, 6)  # EXIT_INTEGRITY
 
@@ -93,7 +93,7 @@ class CliMigrationTest(MemTestCase):
         target = tempfile.TemporaryDirectory()
         self.addCleanup(target.cleanup)
         # 直接以根密钥验证导入路径可通（短码需人工读出，见导出输出）
-        self.assertEqual(self.run_cli("import", "--from", package, "--key", self.root_key,
+        self.assertEqual(self.run_cli("import", "--from", package, "--key=" + self.root_key,
                                       "--no-index", "--data-dir", target.name), 0)
         self.assertEqual(len(list((Path(target.name) / "store").glob("*.md"))), 1)
 

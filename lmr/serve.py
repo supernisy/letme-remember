@@ -14,9 +14,11 @@
 - 单实例：用端口锁 + PID 文件，重复拉起时静默跳过。
 
 协议（TCP，127.0.0.1:7867，每行一个 JSON，换行分隔）：
-  请求  {"op":"recall","query":"...","limit":N}
-  响应  {"ok":true,"results":[...]}  或  {"ok":false,"error":"..."}
-  关闭  {"op":"shutdown"}
+  请求  {"op":"recall","query":"...","limit":N}          （可选 "readonly":true）
+  响应  {"ok":true,"results":[{id,abstract,type,score,semantic,host,path},...]}
+        或 {"ok":false,"error":"..."}
+  心跳  {"op":"ping"} → {"ok":true,"pong":true}
+  关闭  {"op":"shutdown"} → {"ok":true,"shutdown":true}
 """
 
 from __future__ import annotations
@@ -64,10 +66,14 @@ def _load_engine():
     return eng, paths, settings
 
 
-def _recall_json(eng, paths, settings, query, limit):
-    """执行召回，返回可 JSON 序列化的结果列表。"""
+def _recall_json(eng, paths, settings, query, limit, readonly=False):
+    """执行召回，返回可 JSON 序列化的结果列表。
+
+    结果项固定包含 id/abstract/type/score/semantic/host/path；
+    readonly=True 时走纯读路径（不写访问计数），供每轮自动召回使用。
+    """
     limit = int(limit or 10)
-    hits = eng.recall(query, limit=limit)
+    hits = eng.recall(query, limit=limit, readonly=readonly)
     out = []
     for h in hits:
         out.append({
@@ -76,6 +82,8 @@ def _recall_json(eng, paths, settings, query, limit):
             "type": h["type"],
             "score": h["score"],
             "semantic": h["semantic"],
+            "host": h.get("host"),
+            "path": h.get("path"),
         })
     return out
 
@@ -99,7 +107,8 @@ def _handle(conn, eng, paths, settings):
         if op == "recall":
             query = req.get("query", "")
             limit = req.get("limit", 10)
-            results = _recall_json(eng, paths, settings, query, limit)
+            readonly = bool(req.get("readonly", False))
+            results = _recall_json(eng, paths, settings, query, limit, readonly=readonly)
             _send(conn, {"ok": True, "results": results})
             return
         if op == "ping":
@@ -200,11 +209,11 @@ def _already_running():
         s.close()
 
 
-def client_recall(query, limit=10, timeout=2.0):
-    """客户端：向常驻服务发召回请求；服务不可用/超时抛异常（调用方降级）。
+def client_recall(query, limit=10, timeout=2.0, readonly=False):
+    """客户端：向常驻服务发召回请求；服务不可用/超时返回 None（调用方降级）。
 
     供 hook 与 CLI 复用：优先走常驻服务（毫秒级、带语义），
-    失败则由调用方降级为本地纯关键词召回。
+    失败则由调用方降级为本地纯关键词召回。readonly=True 时请求服务走纯读路径。
     """
     if not query:
         return None
@@ -212,8 +221,10 @@ def client_recall(query, limit=10, timeout=2.0):
     s.settimeout(timeout)
     try:
         s.connect((HOST, PORT))
-        s.sendall((json.dumps({"op": "recall", "query": query, "limit": limit})
-                   + "\n").encode("utf-8"))
+        payload = {"op": "recall", "query": query, "limit": limit}
+        if readonly:
+            payload["readonly"] = True
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
         raw = b""
         while b"\n" not in raw:
             chunk = s.recv(4096)

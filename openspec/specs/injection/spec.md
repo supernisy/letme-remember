@@ -67,3 +67,17 @@ LLM 客户端在调用失败时 SHALL 在异常信息中附带 HTTP 状态码和
 - **WHEN** LLM API 调用发生网络错误或超时
 - **THEN** `LLMUnavailable` 异常消息 SHALL 包含异常类型名（如 `TimeoutError`、`URLError`）
 - **AND** `LLMUnavailable` 异常类型字段 SHALL 可通过 `exc.__cause__.__class__.__name__` 访问到原始异常类型
+
+### Requirement: 注入行携带来源宿主
+
+引擎生成的注入目录每行 SHALL 采用 `- <摘要> [<定位标识>|<写入宿主>]` 格式，宿主为空时以 `unknown` 占位，使多个宿主共享同一份库时能直接看出条目来源。
+
+#### Scenario: 带宿主标签的注入行
+
+- **WHEN** 索引中存在 `host=dsh` 的条目并生成注入目录
+- **THEN** 对应行 SHALL 形如 `- <摘要> [<id>|dsh]`
+
+#### Scenario: 无宿主条目的兜底
+
+- **WHEN** 条目 `host` 为空
+- **THEN** 注入行 SHALL 使用 `unknown` 作为宿主标签，不得输出空标签或报错
