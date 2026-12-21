@@ -24,6 +24,7 @@ from pathlib import Path
 from . import backup as backup_module
 from . import config
 from . import crypto
+from . import frontmatter
 from . import tokenizer
 from .errors import EXIT_UNHEALTHY
 
@@ -53,7 +54,21 @@ def _probe_writable(directory: Path) -> str:
 
 
 def _count_store(paths) -> tuple:
-    active = len(list(paths.store.glob("*.md"))) if paths.store.is_dir() else 0
+    """活跃条目与归档条目数；软删除（deleted: true）不算活跃，与索引 live 口径一致。
+
+    文件头解析失败时按活跃计，宁可多报也不静默跳过坏文件。
+    """
+    active = 0
+    if paths.store.is_dir():
+        for path in paths.store.glob("*.md"):
+            try:
+                meta, _ = frontmatter.parse(path.read_text(encoding="utf-8"))
+            except Exception:
+                active += 1
+                continue
+            if str(meta.get("deleted", "")).strip().lower() in ("true", "1", "yes"):
+                continue
+            active += 1
     archived = len(list(paths.archive.glob("*.md"))) if paths.archive.is_dir() else 0
     return active, archived
 

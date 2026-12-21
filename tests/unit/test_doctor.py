@@ -12,7 +12,7 @@ from unittest import mock
 import pytest
 
 from lmr import backup as backup_module
-from lmr import config, doctor
+from lmr import config, doctor, store
 from tests.base import MemTestCase
 
 pytestmark = pytest.mark.unit
@@ -40,6 +40,25 @@ class DoctorCleanTest(MemTestCase):
         check = _by_id(doctor.run(self.paths, self.settings), "search")
         self.assertEqual(check["level"], doctor.OK)
         self.assertIn("命中", check["detail"])
+
+    def test_soft_deleted_entry_not_counted_active(self):
+        self.make(name="保留条目", abstract="保留条目：活跃计数的对照组")
+        gone = self.make(name="软删条目", abstract="软删条目：不应计入活跃")
+        store.soft_delete(self.paths, self.settings, gone["id"], reason="测试软删除")
+        report = doctor.run(self.paths, self.settings)
+        entries = _by_id(report, "entries")
+        self.assertEqual(entries["level"], doctor.OK)
+        self.assertIn("活跃 1 条", entries["detail"])
+        index = _by_id(report, "index")
+        self.assertEqual(index["level"], doctor.OK, index["detail"])
+        self.assertNotIn("不一致", index["detail"])
+
+    def test_unparsable_store_file_still_counts_active(self):
+        self.make(name="正常条目", abstract="正常条目：活跃计数的对照组")
+        (self.paths.store / "decision--坏文件.md").write_text("不是文件头\n", encoding="utf-8")
+        report = doctor.run(self.paths, self.settings)
+        entries = _by_id(report, "entries")
+        self.assertIn("活跃 2 条", entries["detail"])
 
 
 class DoctorUninitializedTest(unittest.TestCase):
