@@ -210,3 +210,108 @@ class TestCliE2E(unittest.TestCase):
             found = self.run_mem("recall", "示例", extra_env=env)
             self.assertEqual(found.returncode, 0)
             self.assertTrue(json.loads(found.stdout))
+
+    def test_cli_output_is_utf8_regardless_of_locale(self):
+        # @req 输出编码
+        """Windows 中文环境下管道调用曾按 GBK 吐 JSON，调用方按 UTF-8 解码即静默乱码。
+
+        这里刻意造最坏环境：移除 PYTHONUTF8、把子进程 PYTHONIOENCODING 钉成 gbk，
+        再走 record → recall → show <中文 id> 全链路，要求 UTF-8 无损可解。
+        """
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env["PYTHONIOENCODING"] = "gbk"
+
+        def run(*args):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "mem.py"), *args],
+                cwd=str(ROOT), env=env, capture_output=True,
+            )
+
+        self.assertEqual(run("init").returncode, 0)
+        written = run("record", "--name", "编码探针", "--abstract", "探针：中文摘要不得变形",
+                      "--type", "semantic", "--conclusion", "探针结论正文", "--reason", "验证输出编码")
+        self.assertEqual(written.returncode, 0, written.stderr.decode("gbk", "replace"))
+        try:
+            payload = json.loads(written.stdout.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            self.fail("stdout 不是合法 UTF-8（引擎按 ANSI 代码页输出了）：%s / 前 48 字节 %r" % (exc, written.stdout[:48]))
+        self.assertEqual(payload["id"], "semantic--编码探针")
+
+        found = run("recall", "探针", "--readonly")
+        self.assertEqual(found.returncode, 0, found.stderr.decode("gbk", "replace"))
+        hits = json.loads(found.stdout.decode("utf-8"))
+        self.assertTrue(hits, "只读召回应命中探针条目")
+        self.assertNotIn("\ufffd", hits[0]["abstract"], "摘要出现替换字符说明解码错位")
+
+        shown = run("show", payload["id"])
+        self.assertEqual(shown.returncode, 0, shown.stderr.decode("gbk", "replace"))
+        self.assertIn("探针结论正文", shown.stdout.decode("utf-8"))
+
+    def test_store_writes_are_utf8_regardless_of_locale(self):
+        # @req 落盘编码
+        """落盘比 stdout 更要命：GBK 控制台下写回路径曾按 ANSI 代码页落盘，中文正文变成
+        GBK 字节存进库里，而 `index.sync()` 与所有 `read_text` 一律按 UTF-8 读 ——
+        条目当场读不回来（UnicodeDecodeError），这是数据损坏而不是显示问题。
+
+        这里在最坏子进程环境（无 PYTHONUTF8 + PYTHONIOENCODING=gbk）下走
+        record → archive → unarchive → soft-delete 四条写回，断言磁盘字节恒为合法 UTF-8。
+        """
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env["PYTHONIOENCODING"] = "gbk"
+        data = Path(self.env["LMR_DATA_DIR"])
+        body = "落盘编码必须与调用方代码页无关"
+
+        def run(*args):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "mem.py"), *args],
+                cwd=str(ROOT), env=env, capture_output=True,
+            )
+
+        def assert_disk_is_utf8(label):
+            offenders, found = [], False
+            for f in sorted(data.rglob("*")):
+                if not f.is_file() or f.suffix.lower() not in (".md", ".json", ".jsonl"):
+                    continue
+                raw = f.read_bytes()
+                if not raw.strip():
+                    continue
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    offenders.append("%s（%s）" % (f.relative_to(data), exc))
+                    continue
+                if body in text:
+                    found = True
+            self.assertFalse(offenders, "%s 之后存在非 UTF-8 落盘文件：%s" % (label, "; ".join(offenders)))
+            self.assertTrue(found, "%s 之后磁盘上找不到 UTF-8 原样的中文正文" % label)
+
+        self.assertEqual(run("init").returncode, 0)
+        written = run("record", "--name", "落盘编码探针", "--abstract", "探针：中文正文不得被代码页改写",
+                      "--type", "semantic", "--conclusion", body, "--reason", "验证落盘编码")
+        self.assertEqual(written.returncode, 0, written.stdout[:200])
+        entry_id = json.loads(written.stdout.decode("utf-8"))["id"]
+        assert_disk_is_utf8("record")
+
+        for cmd in ("archive", "unarchive"):
+            self.assertEqual(run(cmd, entry_id).returncode, 0, "%s 应成功" % cmd)
+            assert_disk_is_utf8(cmd)
+        self.assertEqual(run("soft-delete", entry_id, "--reason", "编码验证").returncode, 0)
+        assert_disk_is_utf8("soft-delete")
+
+    def test_importing_cli_does_not_reconfigure_streams(self):
+        # @req 输出编码
+        """以库形式 import 不应顺手改掉宿主进程的标准流：只比导入前后是否一致，与本机代码页无关。"""
+        probe = subprocess.run(
+            [sys.executable, "-c",
+             "import sys;"
+             "before = (sys.stdout.encoding, sys.stderr.encoding);"
+             "import lmr.cli;"
+             "after = (sys.stdout.encoding, sys.stderr.encoding);"
+             "print('SAME' if before == after else 'CHANGED %s -> %s' % (before, after))"],
+            cwd=str(ROOT), env=self.env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertEqual(probe.stdout.strip(), "SAME",
+                         "仅 import 就改掉流编码，说明重配置被放到了导入期而不是 main()")
+

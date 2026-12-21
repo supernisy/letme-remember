@@ -803,7 +803,7 @@ def cmd_edit(args):
             body = frontmatter.make_body(
                 body_sections.get("结论", ""),
                 body_sections.get("理由", ""))
-            path.write_text(frontmatter.render(meta, body))
+            frontmatter.write_file(path, meta, body)
             edit_module.snapshot(paths, entry_id, meta, body)
             print("已存档 (ID: %s)" % entry_id)
             break
@@ -843,7 +843,7 @@ def cmd_rollback(args):
     if version.get("body") is not None:
         body = version["body"]
     meta["updated"] = gitutil.now_iso()
-    path.write_text(frontmatter.render(meta, body))
+    frontmatter.write_file(path, meta, body)
     store._sync_only(paths, settings)
     gitutil.commit(paths.root, "rollback %s" % args.entry_id)
     return {"id": args.entry_id, "rollback": True, "from": filepath}
@@ -1157,7 +1157,28 @@ HANDLERS = {
 }
 
 
+def _force_utf8_streams():
+    """把标准流钉成 UTF-8，让 CLI 输出与调用方的控制台代码页无关。
+
+    Windows 中文环境下 stdout 被重定向为管道时，Python 按 ANSI 代码页（GBK）编码输出，
+    而所有宿主（WorkBuddy hook、DSH 插件、测试）都按 UTF-8 解码 —— 中文条目名与摘要会
+    静默变成 U+FFFD，调用方还以为拿到了正常结果。`ensure_ascii=False` 的可读性要靠这里兜底。
+
+    `errors="replace"`：宁可丢字形，也不能让一个编码异常把正常查询炸成崩溃。
+    只在 `main()` 里调用，`import lmr.cli` 不改宿主进程的流。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue  # 流被替换成无 reconfigure 的对象（测试里 patch 过），跳过即可
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass  # 流已关闭或不可重配（如冻结打包的 GUI），保持原样
+
+
 def main(argv=None):
+    _force_utf8_streams()
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)

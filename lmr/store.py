@@ -286,7 +286,7 @@ def archive(paths, settings, entry_id):
     meta, body = frontmatter.parse(raw)
     meta["archived"] = "true"
     meta["updated"] = gitutil.now_iso()
-    path.write_text(frontmatter.render(meta, body))
+    frontmatter.write_file(path, meta, body)
     target = paths.archive / path.name
     shutil.move(str(path), str(target))
     _sync_only(paths, settings)
@@ -304,7 +304,7 @@ def unarchive(paths, settings, entry_id):
     meta, body = frontmatter.parse(raw)
     meta.pop("archived", None)
     meta["updated"] = gitutil.now_iso()
-    path.write_text(frontmatter.render(meta, body))
+    frontmatter.write_file(path, meta, body)
     target = paths.store / path.name
     shutil.move(str(path), str(target))
     _sync_only(paths, settings)
@@ -322,7 +322,7 @@ def soft_delete(paths, settings, entry_id, reason=""):
     edit_module.snapshot(paths, entry_id, meta, body)
     meta["deleted"] = "true"
     meta["updated"] = gitutil.now_iso()
-    path.write_text(frontmatter.render(meta, body))
+    frontmatter.write_file(path, meta, body)
     _append_audit(paths, "soft-delete", entry_id, [])
     if reason:
         with paths.audit.open("a", encoding="utf-8") as handle:
